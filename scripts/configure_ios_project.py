@@ -13,9 +13,32 @@ PODFILE = IOS_DIR / "Podfile"
 
 DISPLAY_NAME = "Passport MDAC Desk"
 BUNDLE_ID = "com.mdac.passportapp"
-IOS_DEPLOYMENT_TARGET = "14.0"
+MIN_IOS_DEPLOYMENT_TARGET = (15, 0)
 
-DEFAULT_PODFILE = f"""platform :ios, '{IOS_DEPLOYMENT_TARGET}'
+
+def detect_ios_deployment_target() -> str:
+    """Never downgrade below what Flutter's own iOS template or Flutter.podspec requires."""
+    best = MIN_IOS_DEPLOYMENT_TARGET
+    if PBXPROJ.exists():
+        text = PBXPROJ.read_text(encoding="utf-8")
+        for m in re.finditer(r"IPHONEOS_DEPLOYMENT_TARGET = ([0-9]+)\.([0-9]+);", text):
+            ver = (int(m.group(1)), int(m.group(2)))
+            if ver > best:
+                best = ver
+    flutter_podspec = IOS_DIR / "Flutter" / "Flutter.podspec"
+    if flutter_podspec.exists():
+        text = flutter_podspec.read_text(encoding="utf-8", errors="ignore")
+        for m in re.finditer(r"deployment_target\s*=\s*['\"]([0-9]+)\.([0-9]+)['\"]", text):
+            ver = (int(m.group(1)), int(m.group(2)))
+            if ver > best:
+                best = ver
+    target = f"{best[0]}.{best[1]}"
+    print(f"Resolved IPHONEOS_DEPLOYMENT_TARGET = {target}")
+    return target
+
+
+def build_default_podfile(ios_target: str) -> str:
+    return f"""platform :ios, '{ios_target}'
 
 ENV['COCOAPODS_DISABLE_STATS'] = 'true'
 
@@ -56,7 +79,7 @@ post_install do |installer|
     flutter_additional_ios_build_settings(target)
     # MDAC_IOS_BUILD_PATCH
     target.build_configurations.each do |config|
-      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '{IOS_DEPLOYMENT_TARGET}'
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '{ios_target}'
       config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
     end
   end
@@ -92,7 +115,7 @@ def configure_info_plist() -> None:
     print(f"Updated {INFO_PLIST}")
 
 
-def configure_pbxproj() -> None:
+def configure_pbxproj(ios_target: str) -> None:
     if not PBXPROJ.exists():
         raise FileNotFoundError(f"Missing {PBXPROJ}")
 
@@ -100,7 +123,7 @@ def configure_pbxproj() -> None:
 
     text = re.sub(
         r"IPHONEOS_DEPLOYMENT_TARGET = [0-9.]+;",
-        f"IPHONEOS_DEPLOYMENT_TARGET = {IOS_DEPLOYMENT_TARGET};",
+        f"IPHONEOS_DEPLOYMENT_TARGET = {ios_target};",
         text,
     )
 
@@ -119,9 +142,9 @@ def configure_pbxproj() -> None:
     print(f"Updated {PBXPROJ}")
 
 
-def configure_podfile() -> None:
+def configure_podfile(ios_target: str) -> None:
     if not PODFILE.exists():
-        PODFILE.write_text(DEFAULT_PODFILE, encoding="utf-8")
+        PODFILE.write_text(build_default_podfile(ios_target), encoding="utf-8")
         print(f"Created {PODFILE}")
         return
 
@@ -130,19 +153,19 @@ def configure_podfile() -> None:
     if re.search(r"^\s*#?\s*platform\s+:ios\s*,", text, flags=re.MULTILINE):
         text = re.sub(
             r"^\s*#?\s*platform\s+:ios\s*,.*$",
-            f"platform :ios, '{IOS_DEPLOYMENT_TARGET}'",
+            f"platform :ios, '{ios_target}'",
             text,
             count=1,
             flags=re.MULTILINE,
         )
     else:
-        text = f"platform :ios, '{IOS_DEPLOYMENT_TARGET}'\n" + text
+        text = f"platform :ios, '{ios_target}'\n" + text
 
     patch_marker = "# MDAC_IOS_BUILD_PATCH"
     if patch_marker not in text:
         patch_block = f"""    {patch_marker}
     target.build_configurations.each do |config|
-      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '{IOS_DEPLOYMENT_TARGET}'
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '{ios_target}'
       config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
     end
 """
@@ -165,9 +188,10 @@ end
 
 
 def main() -> None:
+    ios_target = detect_ios_deployment_target()
     configure_info_plist()
-    configure_pbxproj()
-    configure_podfile()
+    configure_pbxproj(ios_target)
+    configure_podfile(ios_target)
 
 
 if __name__ == "__main__":
