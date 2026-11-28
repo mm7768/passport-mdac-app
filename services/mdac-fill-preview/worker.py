@@ -31,6 +31,11 @@ from playwright.async_api import Browser, BrowserContext, Page, TimeoutError as 
 
 from slider_solver import solve_mdac_slider
 
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from shared.imi_site_lock import ImiSiteLock
+
 LOG = logging.getLogger("mdac_fill_preview")
 WORKER_VERSION = "mdac-auto-worker-4"
 MDAC_URL = "https://imigresen-online.imi.gov.my/mdac/main?registerMain"
@@ -185,15 +190,37 @@ class SupabaseAdminClient:
             return None
         return response.json()
 
+    def _unlock_stale_queued_batches(self, task_type: str) -> bool:
+        try:
+            resp = self.session.patch(
+                f"{self.rest_url}/automation_batches",
+                params={"task_type": f"eq.{task_type}", "status": "eq.QUEUED", "locked_by": "not.is.null"},
+                headers={"Prefer": "return=representation"},
+                json={"locked_by": None, "locked_at": None, "lease_expires_at": None},
+                timeout=self.config.request_timeout_seconds,
+            )
+            if resp.ok and resp.json():
+                for b in resp.json():
+                    self.session.patch(
+                        f"{self.rest_url}/automation_items",
+                        params={"batch_id": f"eq.{b['id']}", "status": "eq.QUEUED", "locked_by": "not.is.null"},
+                        json={"locked_by": None, "locked_at": None, "lease_expires_at": None},
+                        timeout=self.config.request_timeout_seconds,
+                    )
+                return True
+        except Exception:
+            pass
+        return False
+
     def claim_batch(self) -> dict[str, Any] | None:
-        rows = self._rpc(
-            "claim_mdac_batch",
-            {
-                "p_worker_id": self.config.worker_id,
-                "p_lease_seconds": self.config.lease_seconds,
-                "p_max_attempts": self.config.max_attempts,
-            },
-        )
+        payload = {
+            "p_worker_id": self.config.worker_id,
+            "p_lease_seconds": self.config.lease_seconds,
+            "p_max_attempts": self.config.max_attempts,
+        }
+        rows = self._rpc("claim_mdac_batch", payload)
+        if not rows and self._unlock_stale_queued_batches("MDAC_REGISTRATION"):
+            rows = self._rpc("claim_mdac_batch", payload)
         if not rows:
             return None
         if not isinstance(rows, list):
@@ -1241,7 +1268,19 @@ async def _run_slot_browser(
             await browser.close()
 
 
-def run_once(config: WorkerConfig, client: SupabaseAdminClient) -> bool:
+def run_once(
+    config: WorkerConfig,
+    client: SupabaseAdminClient,
+    site_lock: ImiSiteLock | None = None,
+) -> bool:
+    lock = site_lock or ImiSiteLock("mdac_fill_preview")
+    with lock.hold_nonblocking() as acquired:
+        if not acquired:
+            return False
+        return _run_once_locked(config, client)
+
+
+def _run_once_locked(config: WorkerConfig, client: SupabaseAdminClient) -> bool:
     batch = client.claim_batch()
     if not batch:
         return False
@@ -1327,15 +1366,34 @@ def run_once(config: WorkerConfig, client: SupabaseAdminClient) -> bool:
 
 def run_poll(config: WorkerConfig, client: SupabaseAdminClient) -> None:
     client.heartbeat_tick(status="ONLINE", force=True)
+    site_lock = ImiSiteLock("mdac_fill_preview")
+    waiting_for_lock = False
     backoff_steps = [2.0, 5.0, 10.0, 20.0, 30.0]
     backoff_idx = 0
     while True:
         try:
             client.heartbeat_tick(status="ONLINE")
-            processed = run_once(config, client)
-            if processed:
-                # 任务处理完成后重置退避计时，立即拉取下一批次连续处理
+            processed = run_once(config, client, site_lock=site_lock)
+            if site_lock.last_busy:
+                if not waiting_for_lock:
+                    LOG.info(
+                        "官网全局排队锁正被 %s 占用，MDAC 注册暂缓领取，等待排队...",
+                        site_lock.format_owner(),
+                    )
+                    waiting_for_lock = True
                 backoff_idx = 0
+                time.sleep(site_lock.wait_poll_seconds)
+                continue
+
+            if waiting_for_lock:
+                LOG.info("官网全局排队锁已空闲，恢复监听 MDAC 注册队列。")
+                waiting_for_lock = False
+
+            if processed:
+                # 任务处理完成后重置退避计时，并短暂让出窗口给其他排队中的官网 Worker
+                backoff_idx = 0
+                if site_lock.cooldown_seconds > 0:
+                    time.sleep(site_lock.cooldown_seconds)
                 continue
 
             sleep_duration = backoff_steps[backoff_idx]
@@ -1383,6 +1441,7 @@ def main() -> None:
     print(f"  运行模式: {config.execution_mode} (允许真实提交: {config.allow_real_submit})")
     print(f"  桌面浏览器: {'后台静默' if config.headless else '前台可见'}")
     print(f"  并发槽位: {config.concurrency} | 错峰冷启动: {config.slot_stagger_seconds}s | 本地重试: {config.max_local_attempts}次")
+    print("  官网全局排队锁: 已启用（3 个官网 Worker 串行排队，避免同 IP 并发撞车）")
     print("  正在监听 Supabase 批次任务队列...")
     print("========================================================")
     client = SupabaseAdminClient(config)

@@ -28,6 +28,11 @@ from urllib.parse import quote
 import requests
 from playwright.async_api import Browser, Page, TimeoutError as PlaywrightTimeoutError, async_playwright
 
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+from shared.imi_site_lock import ImiSiteLock
+
 LOG = logging.getLogger("visit_pass_check_worker")
 WORKER_NAME = "visit_pass_check"
 DEFAULT_CHECK_URL = "https://imigresen-online.imi.gov.my/mdac/register?viewVisitPass"
@@ -1326,6 +1331,7 @@ class VisitPassCheckWorker:
     def __init__(self, config: WorkerConfig) -> None:
         self.config = config
         self.supabase = SupabaseAdminClient(config)
+        self.site_lock = ImiSiteLock("visit_pass_check")
 
     def _process_single_item(
         self,
@@ -1766,11 +1772,15 @@ class VisitPassCheckWorker:
         return processed
 
     def run_once(self) -> int:
-        batch = self.supabase.claim_batch()
-        if batch is None:
-            log_event(logging.DEBUG, step="batch_claim", status="idle")
-            return 0
-        return self.process_batch(batch)
+        lock = getattr(self, "site_lock", None) or ImiSiteLock("visit_pass_check")
+        with lock.hold_nonblocking() as acquired:
+            if not acquired:
+                return 0
+            batch = self.supabase.claim_batch()
+            if batch is None:
+                log_event(logging.DEBUG, step="batch_claim", status="idle")
+                return 0
+            return self.process_batch(batch)
 
     def run_poll(self) -> None:
         log_event(
@@ -1780,12 +1790,32 @@ class VisitPassCheckWorker:
             result={"mode": self.config.mode, "poll_seconds": self.config.poll_seconds},
         )
         self.supabase.heartbeat_tick(status="ONLINE", force=True)
+        site_lock = getattr(self, "site_lock", None) or ImiSiteLock("visit_pass_check")
+        self.site_lock = site_lock
+        waiting_for_lock = False
         backoff_steps = [2.0, 5.0, 10.0, 20.0, 30.0]
         backoff_idx = 0
         while True:
             try:
                 self.supabase.heartbeat_tick(status="ONLINE")
                 processed = self.run_once()
+                if site_lock.last_busy:
+                    if not waiting_for_lock:
+                        log_event(
+                            logging.INFO,
+                            step="site_lock_wait",
+                            status="waiting",
+                            result={"holder": site_lock.format_owner()},
+                        )
+                        waiting_for_lock = True
+                    backoff_idx = 0
+                    time.sleep(site_lock.wait_poll_seconds)
+                    continue
+
+                if waiting_for_lock:
+                    log_event(logging.INFO, step="site_lock_wait", status="resumed")
+                    waiting_for_lock = False
+
                 if processed:
                     log_event(
                         logging.INFO,
@@ -1793,8 +1823,10 @@ class VisitPassCheckWorker:
                         status="completed",
                         result={"processed_count": processed},
                     )
-                    # 发现并处理任务后立即重置退避计时，连续拉取下一任务
+                    # 发现并处理任务后重置退避计时，并短暂让出窗口给其他排队中的官网 Worker
                     backoff_idx = 0
+                    if site_lock.cooldown_seconds > 0:
+                        time.sleep(site_lock.cooldown_seconds)
                     continue
 
                 sleep_sec = backoff_steps[backoff_idx]
@@ -1853,6 +1885,7 @@ def main() -> None:
     print(f"  并发槽位: {config.concurrency}")
     print(f"  运行模式: {config.mode} (允许真实查询: {config.allow_real_submit})")
     print(f"  桌面浏览器: {'后台静默' if config.headless else '前台多窗网格'}")
+    print("  官网全局排队锁: 已启用（3 个官网 Worker 串行排队，避免同 IP 并发撞车）")
     print("  正在监听 Supabase Visit Pass Check 队列...")
     print("========================================================")
     worker = VisitPassCheckWorker(config)
