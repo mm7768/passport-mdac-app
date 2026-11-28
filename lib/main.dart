@@ -4679,6 +4679,74 @@ class _CustomersScreenState extends State<CustomersScreen> {
         ? '创建日期: ${formatDateTime(group.batchTime!.toLocal())}'
         : group.subtitle;
 
+    final allArchived = group.customers.isNotEmpty &&
+        group.customers.every((c) => c.businessStatus == 'ARCHIVED');
+
+    Widget buildBatchActionChip({
+      required VoidCallback onTap,
+      required IconData icon,
+      required String label,
+      required Color color,
+      required Color bgColor,
+      required Color borderColor,
+    }) {
+      return InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 10 : 8,
+            vertical: compact ? 5 : 2.5,
+          ),
+          decoration: BoxDecoration(
+            color: bgColor,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: borderColor, width: 0.8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: compact ? 14 : 13, color: color),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: compact ? 12 : 11,
+                  fontWeight: FontWeight.w700,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    final mergeChip = buildBatchActionChip(
+      onTap: () => _showMergeBatchDialog(group),
+      icon: Icons.merge_type_rounded,
+      label: '合并',
+      color: AppTheme.teal,
+      bgColor: AppTheme.teal.withValues(alpha: 0.08),
+      borderColor: AppTheme.teal.withValues(alpha: 0.25),
+    );
+    final splitChip = buildBatchActionChip(
+      onTap: () => _showSplitBatchDialog(group),
+      icon: Icons.call_split_rounded,
+      label: '拆分',
+      color: const Color(0xFF0D9488),
+      bgColor: const Color(0xFF0D9488).withValues(alpha: 0.08),
+      borderColor: const Color(0xFF0D9488).withValues(alpha: 0.25),
+    );
+    final archiveChip = buildBatchActionChip(
+      onTap: () => _toggleGroupArchive(group),
+      icon: allArchived ? Icons.unarchive_outlined : Icons.inventory_2_outlined,
+      label: allArchived ? '移出归档' : '一键归档',
+      color: const Color(0xFF475569),
+      bgColor: const Color(0xFF64748B).withValues(alpha: 0.10),
+      borderColor: const Color(0xFF64748B).withValues(alpha: 0.30),
+    );
+
     return Container(
       key: ValueKey(group.id),
       margin: const EdgeInsets.only(bottom: 12),
@@ -4708,268 +4776,180 @@ class _CustomersScreenState extends State<CustomersScreen> {
                 horizontal: compact ? 12 : 16,
                 vertical: 10,
               ),
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  SizedBox(
-                    width: 28,
-                    child: Checkbox(
-                      value: allSelected,
-                      tristate: someSelected,
-                      onChanged: (_) => _toggleGroupSelection(group),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: InkWell(
-                      onTap: () {
-                        setState(() {
-                          if (_expandedGroupIds.contains(group.id)) {
-                            _expandedGroupIds.remove(group.id);
-                          } else {
-                            _expandedGroupIds.add(group.id);
-                          }
-                        });
-                      },
-                      borderRadius: BorderRadius.circular(8),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 2),
-                        child: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(7),
-                              decoration: BoxDecoration(
-                                color: group.badgeColor,
-                                borderRadius: BorderRadius.circular(10),
-                              ),
-                              child: Icon(group.icon, size: 20, color: group.iconColor),
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Row(
-                                    children: [
-                                      Flexible(
-                                        child: Text(
-                                          displayName,
-                                          style: TextStyle(
-                                            fontSize: compact ? 14 : 15,
-                                            fontWeight: FontWeight.w800,
-                                            color: AppTheme.ink,
-                                          ),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                      if (isBatch) ...[
-                                        const SizedBox(width: 4),
-                                        GestureDetector(
-                                          onTap: () => _renameGroupDialog(group),
-                                          child: const Padding(
-                                            padding: EdgeInsets.all(2),
-                                            child: Icon(
-                                              Icons.edit_outlined,
-                                              size: 14,
-                                              color: AppTheme.teal,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                      const SizedBox(width: 6),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: selectedInGroup > 0
-                                              ? AppTheme.teal.withValues(alpha: 0.12)
-                                              : const Color(0xFFF1F5F9),
-                                          borderRadius: BorderRadius.circular(6),
-                                          border: Border.all(
-                                            color: selectedInGroup > 0
-                                                ? AppTheme.teal.withValues(alpha: 0.4)
-                                                : const Color(0xFFCBD5E1),
-                                            width: 0.8,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          selectedInGroup > 0
-                                              ? '$selectedInGroup / ${group.customers.length} 已选'
-                                              : '${group.customers.length} 人',
-                                          style: TextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                            color: selectedInGroup > 0
-                                                ? AppTheme.teal
-                                                : AppTheme.ink,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Text(
-                                    dateSubtitle,
-                                    style: TextStyle(
-                                      fontSize: compact ? 11 : 12,
-                                      color: AppTheme.muted,
-                                    ),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
+                  Row(
+                    children: [
+                      SizedBox(
+                        width: 28,
+                        child: Checkbox(
+                          value: allSelected,
+                          tristate: someSelected,
+                          onChanged: (_) => _toggleGroupSelection(group),
                         ),
                       ),
-                    ),
-                  ),
-                  if (isBatch) ...[
-                    const SizedBox(width: 6),
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            InkWell(
-                              onTap: () => _showMergeBatchDialog(group),
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppTheme.teal.withValues(alpha: 0.08),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: AppTheme.teal.withValues(alpha: 0.25),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.merge_type_rounded, size: 13, color: AppTheme.teal),
-                                    SizedBox(width: 3),
-                                    Text(
-                                      '合并',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: AppTheme.teal,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            InkWell(
-                              onTap: () => _showSplitBatchDialog(group),
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 2.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF0D9488).withValues(alpha: 0.08),
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(
-                                    color: const Color(0xFF0D9488).withValues(alpha: 0.25),
-                                    width: 0.8,
-                                  ),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.call_split_rounded, size: 13, color: Color(0xFF0D9488)),
-                                    SizedBox(width: 3),
-                                    Text(
-                                      '拆分',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: Color(0xFF0D9488),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        InkWell(
-                          onTap: () => _toggleGroupArchive(group),
-                          borderRadius: BorderRadius.circular(6),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2.5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF64748B).withValues(alpha: 0.10),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: const Color(0xFF64748B).withValues(alpha: 0.30),
-                                width: 0.8,
-                              ),
-                            ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: InkWell(
+                          onTap: () {
+                            setState(() {
+                              if (_expandedGroupIds.contains(group.id)) {
+                                _expandedGroupIds.remove(group.id);
+                              } else {
+                                _expandedGroupIds.add(group.id);
+                              }
+                            });
+                          },
+                          borderRadius: BorderRadius.circular(8),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
                             child: Row(
-                              mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(
-                                  group.customers.every((c) => c.businessStatus == 'ARCHIVED')
-                                      ? Icons.unarchive_outlined
-                                      : Icons.inventory_2_outlined,
-                                  size: 13,
-                                  color: const Color(0xFF475569),
+                                Container(
+                                  padding: const EdgeInsets.all(7),
+                                  decoration: BoxDecoration(
+                                    color: group.badgeColor,
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: Icon(group.icon, size: 20, color: group.iconColor),
                                 ),
-                                const SizedBox(width: 3),
-                                Text(
-                                  group.customers.every((c) => c.businessStatus == 'ARCHIVED')
-                                      ? '移出归档'
-                                      : '一键归档',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: Color(0xFF475569),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Flexible(
+                                            child: Text(
+                                              displayName,
+                                              style: TextStyle(
+                                                fontSize: compact ? 14 : 15,
+                                                fontWeight: FontWeight.w800,
+                                                color: AppTheme.ink,
+                                              ),
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          if (isBatch) ...[
+                                            const SizedBox(width: 4),
+                                            GestureDetector(
+                                              onTap: () => _renameGroupDialog(group),
+                                              child: const Padding(
+                                                padding: EdgeInsets.all(2),
+                                                child: Icon(
+                                                  Icons.edit_outlined,
+                                                  size: 14,
+                                                  color: AppTheme.teal,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                          const SizedBox(width: 6),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 7,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: selectedInGroup > 0
+                                                  ? AppTheme.teal.withValues(alpha: 0.12)
+                                                  : const Color(0xFFF1F5F9),
+                                              borderRadius: BorderRadius.circular(6),
+                                              border: Border.all(
+                                                color: selectedInGroup > 0
+                                                    ? AppTheme.teal.withValues(alpha: 0.4)
+                                                    : const Color(0xFFCBD5E1),
+                                                width: 0.8,
+                                              ),
+                                            ),
+                                            child: Text(
+                                              selectedInGroup > 0
+                                                  ? '$selectedInGroup / ${group.customers.length} 已选'
+                                                  : '${group.customers.length} 人',
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w700,
+                                                color: selectedInGroup > 0
+                                                    ? AppTheme.teal
+                                                    : AppTheme.ink,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        dateSubtitle,
+                                        style: TextStyle(
+                                          fontSize: compact ? 11.5 : 12,
+                                          color: AppTheme.muted,
+                                        ),
+                                        maxLines: compact ? 2 : 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
                             ),
                           ),
                         ),
+                      ),
+                      if (isBatch && !compact) ...[
+                        const SizedBox(width: 8),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            mergeChip,
+                            const SizedBox(width: 6),
+                            splitChip,
+                            const SizedBox(width: 6),
+                            archiveChip,
+                          ],
+                        ),
                       ],
-                    ),
-                  ],
-                  const SizedBox(width: 6),
-                  GestureDetector(
-                    onTap: () {
-                      setState(() {
-                        if (_expandedGroupIds.contains(group.id)) {
-                          _expandedGroupIds.remove(group.id);
-                        } else {
-                          _expandedGroupIds.add(group.id);
-                        }
-                      });
-                    },
-                    child: AnimatedRotation(
-                      turns: isExpanded ? 0.5 : 0.0,
-                      duration: const Duration(milliseconds: 200),
-                      child: const Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        color: AppTheme.muted,
-                        size: 22,
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        onTap: () {
+                          setState(() {
+                            if (_expandedGroupIds.contains(group.id)) {
+                              _expandedGroupIds.remove(group.id);
+                            } else {
+                              _expandedGroupIds.add(group.id);
+                            }
+                          });
+                        },
+                        child: AnimatedRotation(
+                          turns: isExpanded ? 0.5 : 0.0,
+                          duration: const Duration(milliseconds: 200),
+                          child: const Icon(
+                            Icons.keyboard_arrow_down_rounded,
+                            color: AppTheme.muted,
+                            size: 22,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (isBatch && compact) ...[
+                    const SizedBox(height: 8),
+                    Padding(
+                      padding: const EdgeInsets.only(left: 34),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          mergeChip,
+                          splitChip,
+                          archiveChip,
+                        ],
                       ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),
