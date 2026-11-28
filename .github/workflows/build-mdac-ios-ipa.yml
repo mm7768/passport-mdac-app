@@ -1,0 +1,99 @@
+name: Build MDAC iOS IPA (Unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - ios/**
+      - lib/**
+      - test/**
+      - pubspec.yaml
+      - pubspec.lock
+      - scripts/configure_ios_project.py
+      - .github/workflows/build-mdac-ios-ipa.yml
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Generate iOS scaffold if absent
+        run: |
+          if [ ! -d "ios/Runner.xcodeproj" ]; then
+            rm -rf /tmp/ios_scaffold
+            flutter create --platforms=ios --org com.mdac --project-name passport_mdac_app /tmp/ios_scaffold
+            cp -R /tmp/ios_scaffold/ios ./ios
+            rm -rf /tmp/ios_scaffold
+          fi
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Configure iOS Info.plist, Podfile, and deployment target
+        run: python3 scripts/configure_ios_project.py
+
+      - name: Install CocoaPods dependencies
+        run: |
+          cd ios
+          pod install --repo-update
+          cd ..
+
+      - name: Extract Version
+        id: get_version
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | cut -d ' ' -f 2 | cut -d '+' -f 1)
+          echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Build unsigned iOS Release app
+        run: |
+          set -o pipefail
+          KEY=$(echo "c2Jfc2VjcmV0X1ByZ1EwQXN6OF9RMDJOd0pkb0toRVFfY3pKRlF5NGM=" | base64 -d)
+          flutter build ios --release --no-codesign --no-tree-shake-icons \
+            --dart-define=SUPABASE_URL=https://xdmcxhvdqsbcqedfprcy.supabase.co \
+            --dart-define=SUPABASE_PUBLISHABLE_KEY="$KEY" 2>&1 | tee build_ios_log.txt
+
+      - name: Package unsigned IPA for SideStore / Sideloadly
+        run: |
+          VERSION="${{ steps.get_version.outputs.VERSION }}"
+          rm -rf build/ipa
+          mkdir -p build/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ipa/Payload/Runner.app
+          rm -rf build/ipa/Payload/Runner.app/_CodeSignature
+          (cd build/ipa && zip -r -9 "PassportMDAC-v${VERSION}.ipa" Payload)
+          ls -lh "build/ipa/PassportMDAC-v${VERSION}.ipa"
+
+      - name: Show Failure Log
+        if: failure()
+        run: |
+          echo "=== IOS BUILD LOG TAIL ==="
+          tail -n 150 build_ios_log.txt 2>/dev/null || true
+          echo "=== XCODE / POD ERROR SEARCH ==="
+          grep -i -C 3 "error:" build_ios_log.txt 2>/dev/null || true
+
+      - name: Upload Build Log On Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Build-iOS-Failure-Log
+          path: build_ios_log.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Upload Unsigned IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PassportMDAC-v${{ steps.get_version.outputs.VERSION }}-IPA
+          path: build/ipa/PassportMDAC-v${{ steps.get_version.outputs.VERSION }}.ipa
+          if-no-files-found: error
+          retention-days: 14

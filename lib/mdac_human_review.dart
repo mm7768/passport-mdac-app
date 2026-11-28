@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -561,7 +562,7 @@ class _MdacHumanReviewScreenState extends State<MdacHumanReviewScreen> {
         params: {
           'p_item_id': item.id,
           'p_evidence': {
-            'source': 'ANDROID_WEBVIEW',
+            'source': Platform.isIOS ? 'IOS_WEBVIEW' : 'ANDROID_WEBVIEW',
             'official_host': 'imigresen-online.imi.gov.my',
             'human_submit_intent_recorded': true,
             'submit_click_executed': false,
@@ -677,7 +678,7 @@ class _MdacHumanReviewScreenState extends State<MdacHumanReviewScreen> {
           'p_item_id': item.id,
           'p_registration_no': registrationNo.isEmpty ? null : registrationNo,
           'p_evidence': {
-            'source': 'ANDROID_WEBVIEW',
+            'source': Platform.isIOS ? 'IOS_WEBVIEW' : 'ANDROID_WEBVIEW',
             'official_result_page_seen': _resultPageSeen,
             'official_success_marker_seen': _officialSuccessMarkerSeen,
             'human_confirmed_success': true,
@@ -729,7 +730,7 @@ class _MdacHumanReviewScreenState extends State<MdacHumanReviewScreen> {
         params: {
           'p_item_id': item.id,
           'p_evidence': {
-            'source': 'ANDROID_WEBVIEW',
+            'source': Platform.isIOS ? 'IOS_WEBVIEW' : 'ANDROID_WEBVIEW',
             'official_result_page_seen': _resultPageSeen,
           },
         },

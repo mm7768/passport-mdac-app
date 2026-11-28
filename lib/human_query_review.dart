@@ -739,6 +739,8 @@ class _HumanQueryReviewPageState extends State<HumanQueryReviewPage> {
                           supportZoom: true,
                           useShouldOverrideUrlLoading: false,
                           useOnDownloadStart: true,
+                          allowsInlineMediaPlayback: true,
+                          allowsBackForwardNavigationGestures: false,
                         ),
                         onWebViewCreated: (controller) => _controller = controller,
                         onLoadStop: (controller, url) => _fillOfficialForm(),
@@ -1214,22 +1216,32 @@ class PrivateEvidencePreviewPage extends StatelessWidget {
               ),
             ),
       body: isPdf
-          ? InAppWebView(
-              initialData: InAppWebViewInitialData(
-                data: _buildPdfViewerHtml(url),
-                mimeType: 'text/html',
-                encoding: 'utf-8',
-              ),
-              initialSettings: InAppWebViewSettings(
-                javaScriptEnabled: true,
-                supportZoom: true,
-                builtInZoomControls: true,
-                displayZoomControls: false,
-                useHybridComposition: true,
-                allowFileAccess: true,
-                allowContentAccess: true,
-              ),
-            )
+          ? (Platform.isIOS
+              ? InAppWebView(
+                  initialUrlRequest: URLRequest(url: WebUri(url)),
+                  initialSettings: InAppWebViewSettings(
+                    javaScriptEnabled: true,
+                    supportZoom: true,
+                    allowsInlineMediaPlayback: true,
+                    allowsBackForwardNavigationGestures: false,
+                  ),
+                )
+              : InAppWebView(
+                  initialData: InAppWebViewInitialData(
+                    data: _buildPdfViewerHtml(url),
+                    mimeType: 'text/html',
+                    encoding: 'utf-8',
+                  ),
+                  initialSettings: InAppWebViewSettings(
+                    javaScriptEnabled: true,
+                    supportZoom: true,
+                    builtInZoomControls: true,
+                    displayZoomControls: false,
+                    useHybridComposition: true,
+                    allowFileAccess: true,
+                    allowContentAccess: true,
+                  ),
+                ))
           : InteractiveViewer(
               minScale: 0.8,
               maxScale: 5,

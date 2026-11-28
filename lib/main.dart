@@ -2,6 +2,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
@@ -2273,10 +2274,14 @@ class DemoRepository extends ChangeNotifier {
         .toList(growable: false);
   }
 
-  Future<PickAndUploadResult?> pickAndUploadDocument(String actor) async {
+  Future<PickAndUploadResult?> pickAndUploadDocument(
+    String actor, {
+    bool fromPhotoLibrary = false,
+  }) async {
     final result = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: ['jpg', 'jpeg', 'png', 'pdf'],
+      type: fromPhotoLibrary ? FileType.image : FileType.custom,
+      allowedExtensions:
+          fromPhotoLibrary ? null : ['jpg', 'jpeg', 'png', 'pdf'],
       allowMultiple: true,
       withData: true,
     );
@@ -2301,7 +2306,35 @@ class DemoRepository extends ChangeNotifier {
         errors.add('${file.name}: 无法读取文件内容，已跳过');
         continue;
       }
-      final lowerName = file.name.toLowerCase();
+      var uploadFileName = file.name;
+      var lowerName = uploadFileName.toLowerCase();
+
+      // iPhone 相册照片可能为 HEIC/HEIF 格式，在客户端转为 PNG 以兼容 OCR 流程
+      if (lowerName.endsWith('.heic') || lowerName.endsWith('.heif')) {
+        try {
+          final codec = await ui.instantiateImageCodec(bytes);
+          final frame = await codec.getNextFrame();
+          final pngData = await frame.image.toByteData(
+            format: ui.ImageByteFormat.png,
+          );
+          frame.image.dispose();
+          codec.dispose();
+          if (pngData == null) {
+            errors.add('${file.name}: HEIC 图片转换失败，请改用 JPG/PNG');
+            continue;
+          }
+          bytes = pngData.buffer.asUint8List();
+          uploadFileName = uploadFileName.replaceFirst(
+            RegExp(r'\.(heic|heif)$', caseSensitive: false),
+            '.png',
+          );
+          lowerName = uploadFileName.toLowerCase();
+        } catch (_) {
+          errors.add('${file.name}: HEIC 图片转换失败，请改用 JPG/PNG');
+          continue;
+        }
+      }
+
       final isPdf = lowerName.endsWith('.pdf');
       final allowed =
           isPdf ||
@@ -2309,24 +2342,24 @@ class DemoRepository extends ChangeNotifier {
           lowerName.endsWith('.jpeg') ||
           lowerName.endsWith('.png');
       if (!allowed) {
-        errors.add('${file.name}: 只支持 JPG、PNG 或 PDF 文件');
+        errors.add('$uploadFileName: 只支持 JPG、PNG 或 PDF 文件');
         continue;
       }
       if (bytes.length > 15 * 1024 * 1024) {
-        errors.add('${file.name}: 文件超过 15 MB 限制');
+        errors.add('$uploadFileName: 文件超过 15 MB 限制');
         continue;
       }
 
       final contentHash = sha256.convert(bytes).toString();
       if (seenInBatch.contains(contentHash)) {
-        errors.add('${file.name}: 本次选择中包含重复文件，已跳过');
+        errors.add('$uploadFileName: 本次选择中包含重复文件，已跳过');
         continue;
       }
       seenInBatch.add(contentHash);
 
       final record = UploadRecord(
         id: 'upload-${DateTime.now().microsecondsSinceEpoch}',
-        fileName: file.name,
+        fileName: uploadFileName,
         isPdf: isPdf,
         sizeBytes: bytes.length,
         createdAt: DateTime.now(),
@@ -2339,7 +2372,7 @@ class DemoRepository extends ChangeNotifier {
       if (uploadError == null) {
         successCount++;
       } else {
-        errors.add('${file.name}: $uploadError');
+        errors.add('$uploadFileName: $uploadError');
       }
     }
 
@@ -5833,9 +5866,48 @@ class _CustomersScreenState extends State<CustomersScreen> {
 
   Future<void> importDocument() async {
     if (widget.repository.remoteMode) {
+      bool fromPhotoLibrary = false;
+      if (Platform.isIOS) {
+        final choice = await showModalBottomSheet<String>(
+          context: context,
+          showDragHandle: true,
+          builder: (sheetCtx) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(
+                    Icons.photo_library_outlined,
+                    color: AppTheme.teal,
+                  ),
+                  title: const Text('从相册选择护照照片'),
+                  subtitle: const Text('支持多选 iPhone 相册图片'),
+                  onTap: () => Navigator.pop(sheetCtx, 'photo'),
+                ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.folder_open_outlined,
+                    color: AppTheme.teal,
+                  ),
+                  title: const Text('从「文件」选择（图片 / PDF）'),
+                  subtitle: const Text('支持 JPG、PNG、PDF 护照文件'),
+                  onTap: () => Navigator.pop(sheetCtx, 'file'),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        );
+        if (!mounted || choice == null) return;
+        fromPhotoLibrary = choice == 'photo';
+      }
+
       final beforeDraftIds =
           widget.repository.ocrDrafts.map((d) => d.id).toSet();
-      final result = await widget.repository.pickAndUploadDocument(widget.actor);
+      final result = await widget.repository.pickAndUploadDocument(
+        widget.actor,
+        fromPhotoLibrary: fromPhotoLibrary,
+      );
       if (!mounted || result == null) return;
 
       if (result.successCount == 0) {
