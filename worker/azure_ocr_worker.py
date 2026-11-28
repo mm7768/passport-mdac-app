@@ -512,7 +512,7 @@ def run_poll_loop(
     queue_poll_seconds: float = 15.0,
     once: bool = False,
 ) -> int:
-    """Continuously claim and process uploaded OCR batches for Railway."""
+    """Continuously claim and process uploaded OCR batches."""
     supabase = SupabaseAdminClient(config)
     azure = AzureIdentityDocumentClient(config)
     interval = max(queue_poll_seconds, 5.0)

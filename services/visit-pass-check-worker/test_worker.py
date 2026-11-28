@@ -26,7 +26,7 @@ SPEC.loader.exec_module(MODULE)
 
 
 class VisitPassWorkerTests(unittest.TestCase):
-    def test_logging_uses_stdout_for_railway_severity(self) -> None:
+    def test_logging_uses_stdout_for_info_severity(self) -> None:
         with patch.object(logging, "basicConfig") as basic_config:
             MODULE.configure_logging("INFO")
 

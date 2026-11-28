@@ -34,6 +34,28 @@ DEFAULT_CHECK_URL = "https://imigresen-online.imi.gov.my/mdac/register?viewVisit
 DEFAULT_BUCKET = "passport-documents"
 
 
+def _detect_page_outcome(dialog_messages: list[str], page_text: str) -> str | None:
+    """Classify explicit error/result banners on the Check Visit Pass page."""
+    dialog_lower = " ".join(dialog_messages).lower()
+    combined = (dialog_lower + "\n" + (page_text or "").lower())
+    if (
+        "please enter a valid email address" in combined
+        or "region code / mobile number / pin" in combined
+        or "sila masukkan alamat emel" in combined
+    ):
+        return "DATA_INVALID"
+    if "invalid pin" in combined or "pin tidak sah" in combined or "pin salah" in combined:
+        return "PIN_INVALID"
+    if (
+        "no record found" in combined
+        or "no record" in dialog_lower
+        or "rekod tidak dijumpai" in combined
+        or "tiada rekod" in combined
+    ):
+        return "NO_RECORD"
+    return None
+
+
 def log_event(
     level: int,
     *,
@@ -1052,8 +1074,7 @@ async def query_and_capture_page(
             LOG.info("已点击 Submit 查询，等待结果返回...")
 
             outcome: str | None = None
-            explicit_invalid_pin = False
-            explicit_no_record = False
+            detected_outcome: str | None = None
             has_vp_table = False
 
             # 等待长达 35 秒，确保官方移民局服务器充分响应
@@ -1063,23 +1084,13 @@ async def query_and_capture_page(
             for sec in range(query_wait_seconds):
                 await page.wait_for_timeout(1000)
 
-                all_dialog_text = " ".join(dialog_messages).lower()
-                if "invalid pin" in all_dialog_text or "pin tidak sah" in all_dialog_text or "pin salah" in all_dialog_text:
-                    explicit_invalid_pin = True
-                    break
-                if "no record" in all_dialog_text or "rekod tidak dijumpai" in all_dialog_text or "tiada rekod" in all_dialog_text:
-                    explicit_no_record = True
+                detected_outcome = _detect_page_outcome(dialog_messages, "")
+                if detected_outcome:
                     break
 
                 page_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-                lowered_text = page_text.lower()
-
-                if "invalid pin" in lowered_text or "pin tidak sah" in lowered_text or "pin salah" in lowered_text:
-                    explicit_invalid_pin = True
-                    break
-
-                if "no record found" in lowered_text or "rekod tidak dijumpai" in lowered_text or "tiada rekod" in lowered_text:
-                    explicit_no_record = True
+                detected_outcome = _detect_page_outcome(dialog_messages, page_text)
+                if detected_outcome:
                     break
 
                 # 必须明确检测到表格实体及关键表头（避免被页面初始静态文字 'movement record' 误触发）
@@ -1094,7 +1105,7 @@ async def query_and_capture_page(
 
             # 关键保障：等候 2.5 秒，彻底清除加载遮罩/半透明淡出层，恢复所有元素 1.0 实色渲染
             # 弹性宽限期：若尚未出明确结果，但页面仍在 loading，额外给予宽限期（默认 15 秒）
-            if not (explicit_invalid_pin or explicit_no_record or has_vp_table) and query_grace_seconds > 0:
+            if not (detected_outcome or has_vp_table) and query_grace_seconds > 0:
                 is_still_loading = await page.evaluate("""() => {
                     const loader = document.querySelector('.blockUI, .loading, .spinner, .overlay, .modal-backdrop');
                     const tableDiv = document.querySelector('#div_maklumat, table#line');
@@ -1104,20 +1115,12 @@ async def query_and_capture_page(
                     LOG.info("[槽位 %d] 官网页面仍在处理加载中，启动弹性宽限期 (最长 %d 秒)...", slot_id, query_grace_seconds)
                     for _ in range(query_grace_seconds):
                         await page.wait_for_timeout(1000)
-                        all_dialog_text = " ".join(dialog_messages).lower()
-                        if "invalid pin" in all_dialog_text or "pin tidak sah" in all_dialog_text or "pin salah" in all_dialog_text:
-                            explicit_invalid_pin = True
-                            break
-                        if "no record" in all_dialog_text or "rekod tidak dijumpai" in all_dialog_text or "tiada rekod" in all_dialog_text:
-                            explicit_no_record = True
+                        detected_outcome = _detect_page_outcome(dialog_messages, "")
+                        if detected_outcome:
                             break
                         page_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
-                        lowered_text = page_text.lower()
-                        if "invalid pin" in lowered_text or "pin tidak sah" in lowered_text or "pin salah" in lowered_text:
-                            explicit_invalid_pin = True
-                            break
-                        if "no record found" in lowered_text or "rekod tidak dijumpai" in lowered_text or "tiada rekod" in lowered_text:
-                            explicit_no_record = True
+                        detected_outcome = _detect_page_outcome(dialog_messages, page_text)
+                        if detected_outcome:
                             break
                         has_vp_table = await page.evaluate("""() => {
                             const table = document.querySelector('table#line, table');
@@ -1148,11 +1151,15 @@ async def query_and_capture_page(
             matched_box = None
             note = None
 
-            if explicit_invalid_pin:
+            if detected_outcome == "DATA_INVALID":
+                LOG.warning("官方提示邮箱/区号/手机号/PIN 校验不通过 (DATA_INVALID)，触发自动重注册")
+                outcome = "DATA_INVALID"
+                note = "资料/PIN 校验不通过（疑似客户自行重置过 MDAC），自动触发重注册"
+            elif detected_outcome == "PIN_INVALID":
                 LOG.warning("官方明确提示：PIN 无效 (PIN_INVALID)")
                 outcome = "PIN_INVALID"
                 note = "官方页面提示 PIN 错误"
-            elif explicit_no_record:
+            elif detected_outcome == "NO_RECORD":
                 LOG.info("官方明确提示：没有找到记录 (NO_RECORD)")
                 outcome = "NO_RECORD"
                 note = "官方明确无此记录 (No Record Found)"
@@ -1273,7 +1280,7 @@ async def query_and_capture_page(
                     clip={"x": 0, "y": 0, "width": 1280, "height": clip_height},
                     type="png",
                 )
-            elif outcome == "NO_RECORD" and explicit_no_record:
+            elif outcome == "NO_RECORD" and detected_outcome == "NO_RECORD":
                 # 官方明确无记录：截取包含顶部红色 No Record Found 横幅及查询输入框
                 screenshot = await page.screenshot(
                     clip={"x": 0, "y": 0, "width": 1280, "height": min(650, doc_height)},
@@ -1292,7 +1299,7 @@ async def query_and_capture_page(
                 "target_matched": (matched_box is not None if entry_window else None),
                 "slider_solved": True,
                 "submitted": True,
-                "result_confirmed": (outcome in {"FOUND", "NO_RECORD", "PIN_INVALID"}),
+                "result_confirmed": (outcome in {"FOUND", "NO_RECORD", "PIN_INVALID", "DATA_INVALID"}),
                 "dialogs": dialog_messages if dialog_messages else None,
                 "note": note,
             }
@@ -1548,6 +1555,9 @@ class VisitPassCheckWorker:
         elif outcome == "PIN_INVALID":
             error_code = "PIN_INVALID"
             error_message = "官方页面提示 PIN 错误"
+        elif outcome == "DATA_INVALID":
+            error_code = "DATA_INVALID"
+            error_message = summary.get("note") or "资料/PIN 校验不通过（疑似客户重填），自动重排 MDAC 注册"
 
         can_requeue_outcome = (
             is_transient_outcome

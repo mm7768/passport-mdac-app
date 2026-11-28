@@ -5,8 +5,8 @@ passport number, and writes the minimum result through protected Supabase RPCs.
 It never logs PIN values or email bodies, never sends/deletes/moves mail, and never
 changes a customer to success when the match is ambiguous or authentication fails.
 
-The MVP authentication mode is IMAP with a Gmail App Password stored only in a
-Railway secret variable. OAuth/XOAUTH2 can be added later without changing the
+The MVP authentication mode is IMAP with a Gmail App Password stored only in
+Supabase Vault. OAuth/XOAUTH2 can be added later without changing the
 Supabase task contract.
 """
 from __future__ import annotations
@@ -214,10 +214,13 @@ class SupabaseAdminClient(FencedRPCMixin):
             raise WorkerError("claim_gmail_pin_batch 返回格式不正确")
         return dict(rows[0])
 
-    def get_gmail_runtime_credentials(self) -> dict[str, str]:
+    def get_gmail_runtime_credentials(self, batch_id: str | None = None) -> dict[str, str]:
+        payload: dict[str, Any] = {"p_worker_id": self.config.worker_id}
+        if batch_id:
+            payload["p_batch_id"] = batch_id
         rows = self._rpc(
             "get_gmail_runtime_credentials",
-            {"p_worker_id": self.config.worker_id},
+            payload,
         )
         if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
             raise WorkerError("Gmail 凭证运行时读取返回格式不正确")
@@ -757,7 +760,7 @@ class GmailPinWorker:
         credential_error: str | None = None
         if gmail_address is None:
             try:
-                runtime_creds = self.supabase.get_gmail_runtime_credentials()
+                runtime_creds = self.supabase.get_gmail_runtime_credentials(batch_id=batch_id)
                 gmail_address = runtime_creds.get("gmail_address")
             except Exception:
                 pass
@@ -774,7 +777,7 @@ class GmailPinWorker:
             )
         else:
             try:
-                credentials = self.supabase.get_gmail_runtime_credentials()
+                credentials = self.supabase.get_gmail_runtime_credentials(batch_id=batch_id)
                 if credentials["gmail_address"] != gmail_address:
                     credential_error = "gmail_address_snapshot_rotated"
                     log_event(

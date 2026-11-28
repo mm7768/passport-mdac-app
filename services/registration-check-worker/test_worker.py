@@ -22,7 +22,7 @@ spec.loader.exec_module(worker)
 
 
 class RegistrationCheckWorkerTests(unittest.TestCase):
-    def test_logging_uses_stdout_for_railway_severity(self) -> None:
+    def test_logging_uses_stdout_for_info_severity(self) -> None:
         with patch.object(logging, "basicConfig") as basic_config:
             worker.configure_logging("INFO")
 

@@ -2795,7 +2795,7 @@ class DemoRepository extends ChangeNotifier {
           0,
           '$actor 创建 Gmail PIN 获取批次，共 ${selected.length} 位客户',
         );
-        currentWorkerActivity = '已排队，等待 Railway Gmail PIN Worker';
+        currentWorkerActivity = '已排队，等待本地 Gmail PIN Worker';
       } else if (type == TaskType.registrationCheck) {
         await SupabaseGateway.createRegistrationCheckBatch(
           customers: customerPayloads,
@@ -2805,7 +2805,7 @@ class DemoRepository extends ChangeNotifier {
           0,
           '$actor 创建 Check Registration 批次，共 ${selected.length} 位客户；未提交',
         );
-        currentWorkerActivity = '已排队，等待 Railway Check Registration Worker';
+        currentWorkerActivity = '已排队，等待本地 Check Registration Worker';
       } else if (type == TaskType.visitPassCheck) {
         final settings = mdacSettings;
         if (settings == null ||
@@ -2825,7 +2825,7 @@ class DemoRepository extends ChangeNotifier {
           0,
           '$actor 创建 Check Visit Pass 批次，共 ${selected.length} 位客户；未提交',
         );
-        currentWorkerActivity = '已排队，等待 Railway Check Visit Pass Worker';
+        currentWorkerActivity = '已排队，等待本地 Check Visit Pass Worker';
       } else {
         await SupabaseGateway.createMdacRegistrationBatch(
           entryDate: entryDate!,
@@ -2837,7 +2837,7 @@ class DemoRepository extends ChangeNotifier {
           0,
           '$actor 创建 MDAC fill-preview 批次，共 ${selected.length} 位客户；未提交',
         );
-        currentWorkerActivity = '已排队，等待 Railway fill-preview Worker';
+        currentWorkerActivity = '已排队，等待本地 MDAC Worker';
       }
       await Future.wait([
         syncAutomationTasksFromSupabase(),
@@ -2939,7 +2939,7 @@ class DemoRepository extends ChangeNotifier {
           0,
           '$actor 从批次 $batchId 触发 Gmail PIN 获取，共 ${orders.length} 单',
         );
-        currentWorkerActivity = '已排队，等待 Railway Gmail PIN Worker';
+        currentWorkerActivity = '已排队，等待本地 Gmail PIN Worker';
       } else if (type == TaskType.registrationCheck) {
         await SupabaseGateway.createRegistrationCheckBatch(
           customers: customerPayloads,
@@ -2949,7 +2949,7 @@ class DemoRepository extends ChangeNotifier {
           0,
           '$actor 从批次 $batchId 触发 Check Registration，共 ${orders.length} 单',
         );
-        currentWorkerActivity = '已排队，等待 Railway Check Registration Worker';
+        currentWorkerActivity = '已排队，等待本地 Check Registration Worker';
       } else if (type == TaskType.visitPassCheck) {
         final settings = mdacSettings;
         if (settings == null ||
@@ -2969,7 +2969,7 @@ class DemoRepository extends ChangeNotifier {
           0,
           '$actor 从批次 $batchId 触发 Check Visit Pass，共 ${orders.length} 单',
         );
-        currentWorkerActivity = '已排队，等待 Railway Check Visit Pass Worker';
+        currentWorkerActivity = '已排队，等待本地 Check Visit Pass Worker';
       } else {
         await SupabaseGateway.createMdacRegistrationBatch(
           entryDate: entryDate!,
@@ -2981,7 +2981,7 @@ class DemoRepository extends ChangeNotifier {
           0,
           '$actor 从批次 $batchId 触发 MDAC 注册，共 ${orders.length} 单',
         );
-        currentWorkerActivity = '已排队，等待 Railway fill-preview Worker';
+        currentWorkerActivity = '已排队，等待本地 MDAC Worker';
       }
 
       await Future.wait([
@@ -6065,7 +6065,7 @@ class _CustomersScreenState extends State<CustomersScreen> {
                 ),
                 const SizedBox(height: 14),
                 const Text(
-                  '任务建立后会保存日期快照；远程模式由 Railway Worker 真实填写但不提交。',
+                  '任务建立后会保存日期快照；远程模式由本地 Worker 自动执行。',
                   style: TextStyle(color: AppTheme.muted, fontSize: 12),
                 ),
               ],
@@ -9612,7 +9612,7 @@ class SettingsScreen extends StatelessWidget {
     return AppPage(
       eyebrow: 'SYSTEM · SECURITY & INTEGRATIONS',
       title: '系统设置',
-      subtitle: 'Supabase 与 Railway Worker 已接入；真实 MDAC 仍保持只填写、不提交。',
+      subtitle: 'Supabase 与本地 Worker 已接入；多账号数据严格隔离。',
 
       trailing: OutlinedButton.icon(
         onPressed: onSignOut,
@@ -9702,7 +9702,7 @@ class SettingsScreen extends StatelessWidget {
                     title: 'Gmail PIN',
                     status: 'IMAP boundary',
                     detail:
-                        '邮箱地址由 App 管理并随任务快照保存；App Password 只存 Railway Secret。',
+                        '邮箱地址由 App 管理并随任务快照保存；App Password 加密存入 Supabase Vault。',
                   ),
                 ],
               ),

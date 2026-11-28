@@ -20,7 +20,7 @@ from worker import (
 
 
 class GMailPinParsingTests(unittest.TestCase):
-    def test_logging_uses_stdout_for_railway_severity(self) -> None:
+    def test_logging_uses_stdout_for_info_severity(self) -> None:
         with patch.object(logging, "basicConfig") as basic_config:
             configure_logging("INFO")
 
@@ -236,7 +236,8 @@ class _FakeSupabase:
     def heartbeat_tick(self, **kwargs) -> None:
         return None
 
-    def get_gmail_runtime_credentials(self) -> dict[str, str]:
+    def get_gmail_runtime_credentials(self, batch_id: str | None = None) -> dict[str, str]:
+        self.last_batch_id = batch_id
         return {
             "gmail_address": "test@gmail.com",
             "gmail_app_password": "not-logged",
