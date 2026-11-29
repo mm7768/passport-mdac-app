@@ -29,8 +29,79 @@ class CustomerBundleEvidence {
       registrationPdfBytes != null;
 }
 
+class _NormalizedPdfImage {
+  const _NormalizedPdfImage({
+    required this.bytes,
+    required this.width,
+    required this.height,
+  });
+
+  final Uint8List bytes;
+  final double width;
+  final double height;
+}
+
 class CustomerBundleExporter {
   CustomerBundleExporter._();
+
+  static const int _maxPdfImageDimension = 1600;
+
+  /// Decodes any supported image (including progressive JPEGs and EXIF-rotated
+  /// phone photos) via Flutter's native image codec and re-encodes it to a
+  /// clean standard PNG with exact display dimensions so Syncfusion PdfBitmap
+  /// never misparses SOF2/EXIF aspect ratios.
+  static Future<_NormalizedPdfImage?> _normalizeImageForPdf(
+    Uint8List rawBytes,
+  ) async {
+    ui.Codec? probeCodec;
+    ui.FrameInfo? probeFrame;
+    ui.Codec? scaledCodec;
+    ui.FrameInfo? scaledFrame;
+    try {
+      probeCodec = await ui.instantiateImageCodec(rawBytes);
+      probeFrame = await probeCodec.getNextFrame();
+      final origW = probeFrame.image.width;
+      final origH = probeFrame.image.height;
+      if (origW <= 0 || origH <= 0) {
+        return null;
+      }
+
+      ui.Image targetImage = probeFrame.image;
+      if (origW > _maxPdfImageDimension || origH > _maxPdfImageDimension) {
+        final resizeByWidth = origW >= origH;
+        scaledCodec = await ui.instantiateImageCodec(
+          rawBytes,
+          targetWidth: resizeByWidth ? _maxPdfImageDimension : null,
+          targetHeight: resizeByWidth ? null : _maxPdfImageDimension,
+        );
+        scaledFrame = await scaledCodec.getNextFrame();
+        targetImage = scaledFrame.image;
+      }
+
+      final pngByteData = await targetImage.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
+      if (pngByteData == null) {
+        return null;
+      }
+      final pngBytes = pngByteData.buffer.asUint8List();
+      if (pngBytes.isEmpty) {
+        return null;
+      }
+      return _NormalizedPdfImage(
+        bytes: pngBytes,
+        width: targetImage.width.toDouble(),
+        height: targetImage.height.toDouble(),
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      scaledFrame?.image.dispose();
+      scaledCodec?.dispose();
+      probeFrame?.image.dispose();
+      probeCodec?.dispose();
+    }
+  }
 
   /// Fetches evidence bytes from Supabase Storage for a given customer.
   static Future<CustomerBundleEvidence> loadCustomerEvidence({
@@ -98,12 +169,12 @@ class CustomerBundleExporter {
     document.pageSettings.margins.all = 20;
 
     // Helper to draw an image centered and scaled to fit the page
-    void addImagePage(Uint8List imageBytes, String headerTitle) {
+    Future<void> addImagePage(Uint8List imageBytes, String headerTitle) async {
       final page = document.pages.add();
       final graphics = page.graphics;
       final pageSize = page.getClientSize();
 
-      // Header text
+      // Header text (ASCII-safe for built-in Helvetica standard font)
       final font = PdfStandardFont(PdfFontFamily.helvetica, 12, style: PdfFontStyle.bold);
       graphics.drawString(
         headerTitle,
@@ -113,9 +184,13 @@ class CustomerBundleExporter {
       );
 
       try {
-        final pdfBitmap = PdfBitmap(imageBytes);
-        final imgWidth = pdfBitmap.width.toDouble();
-        final imgHeight = pdfBitmap.height.toDouble();
+        final normalized = await _normalizeImageForPdf(imageBytes);
+        final pdfBitmap = PdfBitmap(normalized?.bytes ?? imageBytes);
+        final imgWidth = normalized?.width ?? pdfBitmap.width.toDouble();
+        final imgHeight = normalized?.height ?? pdfBitmap.height.toDouble();
+        if (imgWidth <= 0 || imgHeight <= 0) {
+          throw StateError('Invalid image dimensions: ${imgWidth}x$imgHeight');
+        }
 
         final availableWidth = pageSize.width;
         final availableHeight = pageSize.height - 25;
@@ -137,7 +212,7 @@ class CustomerBundleExporter {
       } catch (e) {
         final errorFont = PdfStandardFont(PdfFontFamily.helvetica, 10);
         graphics.drawString(
-          '图片加载失败: ' + e.toString(),
+          'Image load failed: $e',
           errorFont,
           brush: PdfSolidBrush(PdfColor(185, 28, 28)),
           bounds: ui.Rect.fromLTWH(0, 30, pageSize.width, 20),
@@ -148,7 +223,7 @@ class CustomerBundleExporter {
     // 1. Page 1: Visit Pass 截图
     if (evidence.visitPassImageBytes != null &&
         evidence.visitPassImageBytes!.isNotEmpty) {
-      addImagePage(evidence.visitPassImageBytes!, 'Check Visit Pass 凭证截图');
+      await addImagePage(evidence.visitPassImageBytes!, 'Check Visit Pass Evidence');
     }
 
     // 2. Page 2: 护照档案图片
@@ -172,10 +247,10 @@ class CustomerBundleExporter {
           }
           loadedPassportPdf.dispose();
         } catch (_) {
-          addImagePage(evidence.passportImageBytes!, '护照原件文件');
+          await addImagePage(evidence.passportImageBytes!, 'Passport Document');
         }
       } else {
-        addImagePage(evidence.passportImageBytes!, '护照档案图片');
+        await addImagePage(evidence.passportImageBytes!, 'Passport Document');
       }
     }
 
