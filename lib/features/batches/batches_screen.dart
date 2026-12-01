@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../main.dart';
+import '../../visit_pass_schedule_dialog.dart';
 import 'batch_models.dart';
 
 /// 活跃排单批次工作台 (App 核心首页)
@@ -921,11 +922,22 @@ class _BatchDetailScreenState extends State<BatchDetailScreen>
     final selectedOrders =
         _orders.where((o) => _selectedOrderIds.contains(o.orderId)).toList();
 
+    DateTime? scheduledFor;
+    if (type == TaskType.visitPassCheck) {
+      final choice = await showVisitPassLaunchDialog(
+        context,
+        count: selectedOrders.length,
+      );
+      if (choice == null || !choice.confirmed || !mounted) return;
+      scheduledFor = choice.scheduledFor;
+    }
+
     final err = await widget.repository.createBatchDrivenTaskAsync(
       type: type,
       batchId: widget.batch.batchId,
       orders: selectedOrders,
       actor: widget.actor,
+      scheduledFor: scheduledFor,
     );
 
     if (!mounted) return;
@@ -940,9 +952,12 @@ class _BatchDetailScreenState extends State<BatchDetailScreen>
         SnackBar(content: Text(err), backgroundColor: Colors.red),
       );
     } else {
+      final successMsg = scheduledFor != null
+          ? '已预约 ${formatScheduleDateTime(scheduledFor)} 自动执行 Check Visit Pass（${selectedOrders.length} 单）'
+          : '已为 ${selectedOrders.length} 单加入 ${taskTypeLabel(type)} 队列';
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('已为 ${selectedOrders.length} 单加入 ${taskTypeLabel(type)} 队列'),
+          content: Text(successMsg),
           backgroundColor: AppTheme.teal,
         ),
       );

@@ -11,6 +11,7 @@ import 'package:flutter/services.dart';
 
 import 'mdac_human_review.dart';
 import 'human_query_review.dart';
+import 'visit_pass_schedule_dialog.dart';
 import 'customer_bundle_exporter.dart';
 import 'customer_excel_exporter.dart';
 import 'supabase_gateway.dart';
@@ -471,6 +472,7 @@ class AutomationTask {
     required this.createdBy,
     this.entryDate,
     this.exitDate,
+    this.scheduledFor,
     this.status = TaskStatus.queued,
     this.successCount = 0,
     this.failedCount = 0,
@@ -486,6 +488,7 @@ class AutomationTask {
   final String createdBy;
   final DateTime? entryDate;
   final DateTime? exitDate;
+  final DateTime? scheduledFor;
   TaskStatus status;
   int successCount;
   int failedCount;
@@ -849,6 +852,7 @@ class DemoRepository extends ChangeNotifier {
   final List<OcrDraft> ocrDrafts = [];
   final List<AutomationTask> tasks = [];
   final List<AutomationTask> historyTasks = [];
+  final List<Map<String, dynamic>> scheduledVisitPassBatches = [];
   final List<MdacBatchMembership> mdacBatchMemberships = [];
   final List<AppOperationalBatch> activeBatches = [];
   bool activeBatchesLoading = false;
@@ -1203,6 +1207,34 @@ class DemoRepository extends ChangeNotifier {
     }
   }
 
+  Future<String?> rescheduleVisitPassBatch(
+    String batchId,
+    String actor, {
+    DateTime? scheduledFor,
+  }) async {
+    if (!remoteMode) return null;
+    try {
+      await SupabaseGateway.rescheduleVisitPassBatch(
+        batchId,
+        scheduledFor: scheduledFor,
+      );
+      await syncAutomationTasksFromSupabase();
+      await syncCustomersFromSupabase();
+      auditEvents.insert(
+        0,
+        scheduledFor == null
+            ? '$actor 将预约 Visit Pass 批次 $batchId 改为立即执行'
+            : '$actor 修改 Visit Pass 预约批次 $batchId 时间为 ${formatScheduleDateTime(scheduledFor)}',
+      );
+      notifyListeners();
+      return null;
+    } catch (exception) {
+      return scheduledFor == null
+          ? '提前执行失败：$exception'
+          : '修改预约时间失败：$exception';
+    }
+  }
+
   Future<String?> requeueFailedAutomationItems(String batchId, String actor) async {
     if (!remoteMode) return null;
     try {
@@ -1499,6 +1531,10 @@ class DemoRepository extends ChangeNotifier {
     if (!remoteMode) return null;
     try {
       final rows = await SupabaseGateway.fetchAutomationBatches();
+      List<Map<String, dynamic>> scheduledRows = const [];
+      try {
+        scheduledRows = await SupabaseGateway.fetchScheduledVisitPassBatches();
+      } catch (_) {}
       final remoteTasks = <AutomationTask>[];
       for (final row in rows) {
         final items = row['items'] is List
@@ -1522,6 +1558,9 @@ class DemoRepository extends ChangeNotifier {
             createdBy: row['created_by']?.toString() ?? 'Supabase',
             entryDate: _parseRemoteDate(row['entry_date']),
             exitDate: _parseRemoteDate(row['exit_date']),
+            scheduledFor: DateTime.tryParse(
+              row['scheduled_for']?.toString() ?? '',
+            ),
             status: status,
             successCount: () {
               final remote =
@@ -1551,6 +1590,9 @@ class DemoRepository extends ChangeNotifier {
       tasks
         ..clear()
         ..addAll(remoteTasks);
+      scheduledVisitPassBatches
+        ..clear()
+        ..addAll(scheduledRows);
       notifyListeners();
       return null;
     } catch (exception) {
@@ -2761,6 +2803,7 @@ class DemoRepository extends ChangeNotifier {
     required String actor,
     DateTime? entryDate,
     DateTime? exitDate,
+    DateTime? scheduledFor,
   }) async {
     if (!remoteMode) {
       return createTask(
@@ -2852,13 +2895,20 @@ class DemoRepository extends ChangeNotifier {
           email: settings.mdacEmail,
           regionCode: settings.regionCode,
           mobile: settings.mdacPhone,
-          note: '$actor 创建 Check Visit Pass 批次；只填写不提交',
+          note: scheduledFor != null
+              ? '$actor 预约 Check Visit Pass（${formatScheduleDateTime(scheduledFor)} 自动执行）'
+              : '$actor 创建 Check Visit Pass 批次；只填写不提交',
+          scheduledFor: scheduledFor,
         );
         auditEvents.insert(
           0,
-          '$actor 创建 Check Visit Pass 批次，共 ${selected.length} 位客户；未提交',
+          scheduledFor != null
+              ? '$actor 预约 Check Visit Pass 批次，共 ${selected.length} 位客户，定时 ${formatScheduleDateTime(scheduledFor)}'
+              : '$actor 创建 Check Visit Pass 批次，共 ${selected.length} 位客户；未提交',
         );
-        currentWorkerActivity = '已排队，等待本地 Check Visit Pass Worker';
+        currentWorkerActivity = scheduledFor != null
+            ? '已预约 ${formatScheduleShort(scheduledFor)} 自动执行 Check Visit Pass'
+            : '已排队，等待本地 Check Visit Pass Worker';
       } else {
         await SupabaseGateway.createMdacRegistrationBatch(
           entryDate: entryDate!,
@@ -2894,6 +2944,7 @@ class DemoRepository extends ChangeNotifier {
     required String actor,
     DateTime? entryDate,
     DateTime? exitDate,
+    DateTime? scheduledFor,
   }) async {
     if (!remoteMode) {
       return '离线模式不支持批次驱动任务执行。';
@@ -2996,13 +3047,20 @@ class DemoRepository extends ChangeNotifier {
           email: settings.mdacEmail,
           regionCode: settings.regionCode,
           mobile: settings.mdacPhone,
-          note: '$actor 从批次 $batchId 触发 Check Visit Pass；绑定稳定 Case',
+          note: scheduledFor != null
+              ? '$actor 从批次 $batchId 预约 Check Visit Pass（${formatScheduleDateTime(scheduledFor)} 自动执行）'
+              : '$actor 从批次 $batchId 触发 Check Visit Pass；绑定稳定 Case',
+          scheduledFor: scheduledFor,
         );
         auditEvents.insert(
           0,
-          '$actor 从批次 $batchId 触发 Check Visit Pass，共 ${orders.length} 单',
+          scheduledFor != null
+              ? '$actor 从批次 $batchId 预约 Check Visit Pass，共 ${orders.length} 单，定时 ${formatScheduleDateTime(scheduledFor)}'
+              : '$actor 从批次 $batchId 触发 Check Visit Pass，共 ${orders.length} 单',
         );
-        currentWorkerActivity = '已排队，等待本地 Check Visit Pass Worker';
+        currentWorkerActivity = scheduledFor != null
+            ? '已预约 ${formatScheduleShort(scheduledFor)} 自动执行 Check Visit Pass'
+            : '已排队，等待本地 Check Visit Pass Worker';
       } else {
         await SupabaseGateway.createMdacRegistrationBatch(
           entryDate: entryDate!,
@@ -6180,46 +6238,77 @@ class _CustomersScreenState extends State<CustomersScreen> {
         showToast(context, '请先在 MDAC 默认业务配置填写邮箱、国家/地区代码和手机号。', error: true);
         return;
       }
-      final proceed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          title: Row(
-            children: [
-              Icon(
-                visitPass ? Icons.badge_outlined : Icons.manage_search_rounded,
-                color: AppTheme.teal,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  '启动 ${taskTypeLabel(type)}',
-                  overflow: TextOverflow.ellipsis,
+      DateTime? scheduledFor;
+      if (visitPass) {
+        final choice = await showVisitPassLaunchDialog(
+          context,
+          count: customers.length,
+        );
+        if (choice == null || !choice.confirmed || !mounted) return;
+        scheduledFor = choice.scheduledFor;
+      } else {
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: Row(
+              children: [
+                const Icon(
+                  Icons.manage_search_rounded,
+                  color: AppTheme.teal,
                 ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '启动 ${taskTypeLabel(type)}',
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            content: Text(
+              '将为已选 ${customers.length} 位客户排队自动查询任务：\n\n'
+              '• 自动填入护照号码与 6 位 PIN 码\n'
+              '• 自动完成官方滑块拼图验证\n'
+              '• 自动核对并下载官方电子凭证 PDF\n\n'
+              '确认立即排队并交由 Worker 自动执行吗？',
+              style: const TextStyle(height: 1.5),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('取消'),
+              ),
+              FilledButton.icon(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                icon: const Icon(Icons.rocket_launch_rounded, size: 16),
+                label: const Text('确认并排队'),
               ),
             ],
           ),
-          content: Text(
-            '将为已选 ${customers.length} 位客户排队自动查询任务：\n\n'
-            '• 自动填入护照号码与 6 位 PIN 码\n'
-            '• 自动完成官方滑块拼图验证\n'
-            '• 自动核对并下载官方电子凭证 PDF\n\n'
-            '确认立即排队并交由 Worker 自动执行吗？',
-            style: const TextStyle(height: 1.5),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('取消'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              icon: const Icon(Icons.rocket_launch_rounded, size: 16),
-              label: const Text('确认并排队'),
-            ),
-          ],
-        ),
+        );
+        if (proceed != true || !mounted) return;
+      }
+
+      final error = await widget.repository.createTaskAsync(
+        type: type,
+        customerIds: selected.toList(),
+        actor: widget.actor,
+        scheduledFor: scheduledFor,
       );
-      if (proceed != true || !mounted) return;
+      if (!mounted) return;
+      if (error != null) {
+        showToast(context, error, error: true);
+      } else {
+        final count = selected.length;
+        setState(() => selected.clear());
+        showToast(
+          context,
+          scheduledFor != null
+              ? '已预约 ${formatScheduleDateTime(scheduledFor)} 自动执行 Check Visit Pass（共 $count 人），可在「任务」页管理。'
+              : '${taskTypeLabel(type)} 批次已排队，后台 Worker 将自动执行。',
+        );
+      }
+      return;
     }
 
     final error = await widget.repository.createTaskAsync(
@@ -8332,6 +8421,10 @@ class _TasksScreenState extends State<TasksScreen> {
             ),
             const SizedBox(height: 16),
             if (_activeTab == 0) ...[
+              if (repository.scheduledVisitPassBatches.isNotEmpty) ...[
+                _ScheduledVisitPassSection(repository: repository),
+                const SizedBox(height: 16),
+              ],
               if (repository.tasks.isEmpty)
                 Card(
                   child: Padding(
@@ -10487,6 +10580,371 @@ Future<void> openMdacHumanReview(
   }
 }
 
+class _ScheduledVisitPassSection extends StatefulWidget {
+  const _ScheduledVisitPassSection({required this.repository});
+
+  final DemoRepository repository;
+
+  @override
+  State<_ScheduledVisitPassSection> createState() =>
+      _ScheduledVisitPassSectionState();
+}
+
+class _ScheduledVisitPassSectionState extends State<_ScheduledVisitPassSection> {
+  final Set<String> _expandedBatchIds = <String>{};
+  final Set<String> _busyBatchIds = <String>{};
+
+  Future<void> _handleReschedule(
+    String batchId,
+    DateTime currentScheduledFor,
+    int count,
+  ) async {
+    final nextTime = await showRescheduleVisitPassDialog(
+      context,
+      initialDateTime: currentScheduledFor,
+      count: count,
+    );
+    if (nextTime == null || !mounted) return;
+    setState(() => _busyBatchIds.add(batchId));
+    final err = await widget.repository.rescheduleVisitPassBatch(
+      batchId,
+      'App',
+      scheduledFor: nextTime,
+    );
+    if (!mounted) return;
+    setState(() => _busyBatchIds.remove(batchId));
+    if (err != null) {
+      showToast(context, err, error: true);
+    } else {
+      showToast(context, '预约时间已修改为 ${formatScheduleDateTime(nextTime)}。');
+    }
+  }
+
+  Future<void> _handleRunNow(String batchId, int count) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认立即执行'),
+        content: Text('确定取消定时等待，立刻将这 $count 本护照交给电脑 Worker 执行 Check Visit Pass 吗？'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('返回'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('立即执行'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() => _busyBatchIds.add(batchId));
+    final err = await widget.repository.rescheduleVisitPassBatch(
+      batchId,
+      'App',
+      scheduledFor: null,
+    );
+    if (!mounted) return;
+    setState(() => _busyBatchIds.remove(batchId));
+    if (err != null) {
+      showToast(context, err, error: true);
+    } else {
+      showToast(context, '已切换为立即执行，Worker 将在几秒内自动领取。');
+    }
+  }
+
+  Future<void> _handleCancel(String batchId, int count) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('取消预约任务'),
+        content: Text('确定取消该预约批次（共 $count 本护照）吗？取消后这些护照将立即释放，可发起其他任务。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('保留预约'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('确认取消'),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    setState(() => _busyBatchIds.add(batchId));
+    final err = await widget.repository.cancelAutomationTask(batchId, 'App');
+    if (!mounted) return;
+    setState(() => _busyBatchIds.remove(batchId));
+    if (err != null) {
+      showToast(context, err, error: true);
+    } else {
+      showToast(context, '已取消预约，相关护照已释放。');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final batches = widget.repository.scheduledVisitPassBatches;
+    if (batches.isEmpty) return const SizedBox.shrink();
+
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: Color(0xFFA7F3D0)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(7),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFECFDF5),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.schedule_rounded,
+                    size: 18,
+                    color: AppTheme.teal,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '待执行定时预约 · ${batches.length} 批',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14,
+                          color: AppTheme.ink,
+                        ),
+                      ),
+                      const Text(
+                        '到点后由电脑 Visit Pass Worker 自动触发执行',
+                        style: TextStyle(fontSize: 11, color: AppTheme.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ...batches.asMap().entries.map((entry) {
+              final idx = entry.key;
+              final batch = entry.value;
+              final batchId = batch['id']?.toString() ?? '';
+              final scheduledAt =
+                  DateTime.tryParse(batch['scheduled_for']?.toString() ?? '') ??
+                  DateTime.now();
+              final items = batch['items'] is List
+                  ? (batch['items'] as List)
+                        .whereType<Map>()
+                        .map((e) => Map<String, dynamic>.from(e))
+                        .toList(growable: false)
+                  : const <Map<String, dynamic>>[];
+              final totalCount =
+                  int.tryParse(batch['total_count']?.toString() ?? '') ??
+                  items.length;
+              final isExpanded = _expandedBatchIds.contains(batchId);
+              final isBusy = _busyBatchIds.contains(batchId);
+              final visibleItems =
+                  isExpanded ? items : items.take(4).toList(growable: false);
+
+              return Container(
+                margin: EdgeInsets.only(top: idx == 0 ? 0 : 10),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppTheme.line),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFECFDF5),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: const Color(0xFFA7F3D0)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.alarm_rounded,
+                                size: 13,
+                                color: Color(0xFF065F46),
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                formatScheduleDateTime(scheduledAt),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFF065F46),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Text(
+                          formatScheduleCountdown(scheduledAt),
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.teal,
+                          ),
+                        ),
+                        Text(
+                          '· 共 $totalCount 本护照',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: AppTheme.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (visibleItems.isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final item in visibleItems)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: AppTheme.line),
+                              ),
+                              child: Text(
+                                '${item['full_name'] ?? '未知'} (${item['passport_number'] ?? '-'})',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: AppTheme.ink,
+                                ),
+                              ),
+                            ),
+                          if (items.length > 4)
+                            InkWell(
+                              onTap: () => setState(() {
+                                if (isExpanded) {
+                                  _expandedBatchIds.remove(batchId);
+                                } else {
+                                  _expandedBatchIds.add(batchId);
+                                }
+                              }),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 3,
+                                ),
+                                child: Text(
+                                  isExpanded
+                                      ? '收起'
+                                      : '+ 展开全部 ${items.length} 人',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.teal,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: isBusy
+                              ? null
+                              : () => _handleReschedule(
+                                    batchId,
+                                    scheduledAt,
+                                    totalCount,
+                                  ),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                          ),
+                          icon: const Icon(Icons.edit_calendar_outlined, size: 14),
+                          label: const Text('修改时间', style: TextStyle(fontSize: 12)),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: isBusy
+                              ? null
+                              : () => _handleRunNow(batchId, totalCount),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: AppTheme.teal,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded, size: 15),
+                          label: const Text('立即执行', style: TextStyle(fontSize: 12)),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: isBusy
+                              ? null
+                              : () => _handleCancel(batchId, totalCount),
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            foregroundColor: AppTheme.danger,
+                            side: BorderSide(
+                              color: AppTheme.danger.withValues(alpha: 0.4),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                          ),
+                          icon: const Icon(Icons.cancel_outlined, size: 14),
+                          label: const Text('取消预约', style: TextStyle(fontSize: 12)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class TaskRow extends StatelessWidget {
   const TaskRow({
     required this.task,
@@ -10589,6 +11047,25 @@ class TaskRow extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 TaskStatusPill(status: task.status),
+                if (task.status == TaskStatus.queued && task.scheduledFor != null) ...[
+                  const SizedBox(height: 4),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFECFDF5),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: const Color(0xFFA7F3D0)),
+                    ),
+                    child: Text(
+                      '预约 ${formatScheduleShort(task.scheduledFor!)}',
+                      style: const TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF065F46),
+                      ),
+                    ),
+                  ),
+                ],
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [

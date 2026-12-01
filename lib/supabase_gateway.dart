@@ -535,6 +535,7 @@ class SupabaseGateway {
     required String regionCode,
     required String mobile,
     String? note,
+    DateTime? scheduledFor,
   }) async {
     if (customers.isEmpty) {
       throw const FormatException('Check Visit Pass 批次至少需要一位客户。');
@@ -573,17 +574,21 @@ class SupabaseGateway {
         },
     ];
 
+    final params = <String, dynamic>{
+      'p_items': items,
+      'p_settings_snapshot': {
+        'email': normalizedEmail,
+        'region_code': normalizedRegionCode,
+        'mobile': normalizedMobile,
+      },
+      'p_note': note,
+      if (scheduledFor != null)
+        'p_scheduled_for': scheduledFor.toUtc().toIso8601String(),
+    };
+
     final result = await _requiredClient.rpc(
       'create_visit_pass_check_batch',
-      params: {
-        'p_items': items,
-        'p_settings_snapshot': {
-          'email': normalizedEmail,
-          'region_code': normalizedRegionCode,
-          'mobile': normalizedMobile,
-        },
-        'p_note': note,
-      },
+      params: params,
     );
     if (result is Map) return Map<String, dynamic>.from(result);
     throw const FormatException('Supabase 未返回 Check Visit Pass 批次。');
@@ -1155,6 +1160,32 @@ class SupabaseGateway {
       await removeCustomerStorageObjects(paths);
     }
     return row;
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchScheduledVisitPassBatches() async {
+    final result = await _requiredClient.rpc('get_scheduled_visit_pass_batches');
+    if (result is List) {
+      return result
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
+  static Future<Map<String, dynamic>> rescheduleVisitPassBatch(
+    String batchId, {
+    DateTime? scheduledFor,
+  }) async {
+    final result = await _requiredClient.rpc(
+      'reschedule_visit_pass_batch',
+      params: {
+        'p_batch_id': batchId,
+        'p_scheduled_for': scheduledFor?.toUtc().toIso8601String(),
+      },
+    );
+    if (result is Map) return Map<String, dynamic>.from(result);
+    throw const FormatException('Supabase 未返回修改预约时间结果。');
   }
 
   static Future<Map<String, dynamic>> requeueAutomationBatch(
