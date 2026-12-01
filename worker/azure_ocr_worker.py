@@ -285,18 +285,67 @@ class AzureIdentityDocumentClient:
 
     def _poll(self, operation_url: str) -> dict[str, Any]:
         deadline = time.monotonic() + 300
+        consecutive_errors = 0
+        max_consecutive_errors = 4
         while time.monotonic() < deadline:
-            response = self.session.get(
-                operation_url,
-                headers={"Ocp-Apim-Subscription-Key": self.config.azure_key},
-                timeout=self.config.request_timeout,
-            )
+            try:
+                response = self.session.get(
+                    operation_url,
+                    headers={"Ocp-Apim-Subscription-Key": self.config.azure_key},
+                    timeout=self.config.request_timeout,
+                )
+            except (requests.RequestException, OSError) as exc:
+                consecutive_errors += 1
+                LOG.warning(
+                    "Azure 轮询网络波动 (%d/%d)：%s",
+                    consecutive_errors,
+                    max_consecutive_errors,
+                    exc,
+                )
+                if consecutive_errors >= max_consecutive_errors:
+                    raise AzureAnalyzeError(f"Azure 轮询连续网络异常：{exc}") from exc
+                time.sleep(min(2.0 * consecutive_errors, 8.0))
+                continue
+
+            if response.status_code in {429, 500, 502, 503, 504}:
+                consecutive_errors += 1
+                detail = response.text[:300].replace("\n", " ")
+                LOG.warning(
+                    "Azure 轮询瞬时 HTTP %s (%d/%d)：%s",
+                    response.status_code,
+                    consecutive_errors,
+                    max_consecutive_errors,
+                    detail,
+                )
+                if consecutive_errors >= max_consecutive_errors:
+                    raise AzureAnalyzeError(
+                        f"Azure 轮询失败：HTTP {response.status_code}，{detail}"
+                    )
+                time.sleep(min(2.0 * consecutive_errors, 8.0))
+                continue
+
             if not response.ok:
                 detail = response.text[:500].replace("\n", " ")
                 raise AzureAnalyzeError(
                     f"Azure 轮询失败：HTTP {response.status_code}，{detail}"
                 )
-            body = response.json()
+
+            try:
+                body = response.json()
+            except ValueError as exc:
+                consecutive_errors += 1
+                LOG.warning(
+                    "Azure 轮询 JSON 解析异常 (%d/%d)：%s",
+                    consecutive_errors,
+                    max_consecutive_errors,
+                    exc,
+                )
+                if consecutive_errors >= max_consecutive_errors:
+                    raise AzureAnalyzeError(f"Azure 轮询响应非合法 JSON：{exc}") from exc
+                time.sleep(min(2.0 * consecutive_errors, 8.0))
+                continue
+
+            consecutive_errors = 0
             status = str(body.get("status", "")).lower()
             if status == "succeeded":
                 return body
@@ -547,7 +596,7 @@ def run_poll_loop(
                     result.get("status"),
                     result.get("confidence"),
                 )
-            except (AzureAnalyzeError, SupabaseError, requests.RequestException) as exc:
+            except Exception as exc:
                 LOG.exception("批次 %s 处理失败", batch_id)
                 try:
                     supabase.set_batch_status(
@@ -555,7 +604,7 @@ def run_poll_loop(
                         "FAILED",
                         error_message=str(exc),
                     )
-                except (SupabaseError, requests.RequestException):
+                except Exception:
                     LOG.exception("批次 %s 失败状态回写也失败", batch_id)
             if once:
                 return 0
@@ -564,6 +613,35 @@ def run_poll_loop(
             if once:
                 return 1
             time.sleep(interval)
+        except Exception:
+            LOG.exception("Worker 轮询未预期异常，保持进程存活继续轮询")
+            if once:
+                return 1
+            time.sleep(interval)
+
+
+def _configure_logging(verbose: bool) -> None:
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    try:
+        from logging.handlers import RotatingFileHandler
+        log_dir = Path(__file__).resolve().parent.parent / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        handlers.append(
+            RotatingFileHandler(
+                log_dir / "azure_ocr_worker.log",
+                maxBytes=5 * 1024 * 1024,
+                backupCount=3,
+                encoding="utf-8",
+            )
+        )
+    except Exception:
+        pass
+    logging.basicConfig(
+        level=logging.DEBUG if verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        handlers=handlers,
+        force=True,
+    )
 
 
 def main(argv: Iterable[str] | None = None) -> int:
@@ -579,10 +657,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     )
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args(list(argv) if argv is not None else None)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
+    _configure_logging(args.verbose)
     try:
         config = replace(WorkerConfig.from_env(), worker_id=args.worker_id)
         if args.batch_id:
