@@ -1770,14 +1770,18 @@ class VisitPassCheckWorker:
             batch_id=batch_id,
             result={"processed_count": processed, "concurrency": concurrency},
         )
-        if processed > 0 and batch.get("scheduled_for") and isinstance(getattr(self, "supabase", None), SupabaseAdminClient):
+        is_scheduled = bool(batch.get("scheduled_for"))
+        is_auto_data_invalid = "[AUTO_DATA_INVALID]" in str(batch.get("note") or "")
+        if processed > 0 and (is_scheduled or is_auto_data_invalid) and isinstance(getattr(self, "supabase", None), SupabaseAdminClient):
             try:
                 notifier = TelegramBatchNotifier(
                     supabase_url=self.config.supabase_url,
                     service_role_key=self.config.service_role_key,
                     bucket=self.config.screenshot_bucket,
                 )
-                pushed = notifier.notify_if_ready(batch_id)
+                pushed = notifier.notify_if_ready(batch_id) if is_scheduled else False
+                if is_auto_data_invalid:
+                    pushed = (notifier.notify_source_batches_if_ready(batch_id) > 0) or pushed
                 if pushed:
                     log_event(
                         logging.INFO,

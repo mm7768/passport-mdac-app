@@ -243,6 +243,72 @@ class TelegramBatchNotifier:
         r.raise_for_status()
         return r.json()
 
+    def _sb_post(self, path: str, payload: dict[str, Any]) -> None:
+        r = self.session.post(
+            f"{self.rest_url}/{path.lstrip('/')}",
+            headers={**self._sb_headers, "Content-Type": "application/json", "Prefer": "return=minimal"},
+            json=payload,
+            timeout=15,
+        )
+        r.raise_for_status()
+
+    def _is_batch_already_notified(self, batch_id: str) -> bool:
+        try:
+            rows = self._sb_get(
+                "audit_logs",
+                {
+                    "select": "id",
+                    "action": "eq.TELEGRAM_BATCH_NOTIFIED",
+                    "entity_type": "eq.automation_batches",
+                    "entity_id": f"eq.{batch_id}",
+                    "limit": "1",
+                },
+            )
+            return bool(rows)
+        except Exception:
+            return False
+
+    def _mark_batch_notified(self, *, tenant_id: str, batch_id: str, total_count: int, checked_count: int) -> None:
+        try:
+            self._sb_post(
+                "audit_logs",
+                {
+                    "tenant_id": tenant_id,
+                    "actor_id": None,
+                    "action": "TELEGRAM_BATCH_NOTIFIED",
+                    "entity_type": "automation_batches",
+                    "entity_id": batch_id,
+                    "metadata": {"total_count": total_count, "checked_count": checked_count},
+                },
+            )
+        except Exception as exc:
+            LOG.warning("记录 TELEGRAM_BATCH_NOTIFIED 失败 (batch=%s): %s", batch_id, exc)
+
+    def _has_pending_data_invalid_recovery(self, items: list[dict[str, Any]]) -> bool:
+        invalid_cids = list(
+            dict.fromkeys(
+                str(i["customer_id"])
+                for i in items
+                if i.get("customer_id") and str(i.get("error_code") or "").upper() == "DATA_INVALID"
+            )
+        )
+        if not invalid_cids:
+            return False
+        try:
+            pending = self._sb_get(
+                "automation_items",
+                {
+                    "select": "id,customer_id,status",
+                    "customer_id": f"in.({','.join(invalid_cids)})",
+                    "status": "in.(QUEUED,CLAIMED,RUNNING)",
+                    "limit": "1",
+                },
+            )
+            return bool(pending)
+        except Exception as exc:
+            LOG.warning("检查 DATA_INVALID 恢复状态失败，继续推送: %s", exc)
+            return False
+
     def _download_storage(self, object_path: str | None) -> bytes | None:
         if not object_path or not str(object_path).strip():
             return None
@@ -381,15 +447,23 @@ class TelegramBatchNotifier:
             LOG.warning("未配置 TELEGRAM_CHAT_ID，跳过 Telegram 推送 (batch=%s)", batch_id)
             return False
 
+        if self._is_batch_already_notified(batch_id):
+            LOG.info("批次 %s 已推送过 Telegram，跳过重复推送", batch_id)
+            return False
+
         items = self._sb_get(
             "automation_items",
             {
-                "select": "id,customer_id,case_id,status,customer_snapshot",
+                "select": "id,customer_id,case_id,status,error_code,customer_snapshot",
                 "batch_id": f"eq.{batch_id}",
                 "order": "created_at.asc",
             },
         )
         if not items:
+            return False
+
+        if self._has_pending_data_invalid_recovery(items):
+            LOG.info("预约批次 %s 尚有 DATA_INVALID 客户在自动重注册/重查中，暂缓推送 Telegram", batch_id)
             return False
 
         customer_ids = list(dict.fromkeys(str(i["customer_id"]) for i in items if i.get("customer_id")))
@@ -418,8 +492,13 @@ class TelegramBatchNotifier:
             cid = str(row.get("customer_id") or "")
             if bid and bid not in vp_by_item:
                 vp_by_item[bid] = row
-            if cid and row.get("screenshot_path") and cid not in vp_by_cust:
-                vp_by_cust[cid] = row
+            if cid and row.get("screenshot_path"):
+                existing = vp_by_cust.get(cid)
+                if existing is None or (
+                    str(existing.get("normalized_status") or "") != "FOUND"
+                    and str(row.get("normalized_status") or "") == "FOUND"
+                ):
+                    vp_by_cust[cid] = row
 
         reg_rows = self._sb_get(
             "registration_checks",
@@ -466,7 +545,12 @@ class TelegramBatchNotifier:
             cid = str(item.get("customer_id") or "")
             iid = str(item.get("id") or "")
             cust = cust_by_id.get(cid) or {}
-            vp = vp_by_item.get(iid) or vp_by_cust.get(cid)
+            vp_item = vp_by_item.get(iid)
+            vp_latest = vp_by_cust.get(cid)
+            if vp_item and str(vp_item.get("normalized_status") or "") == "DATA_INVALID" and vp_latest:
+                vp = vp_latest
+            else:
+                vp = vp_item or vp_latest
             is_checked = (
                 str(cust.get("business_status") or "") == "VISIT_PASS_CHECKED"
                 or (vp is not None and str(vp.get("normalized_status") or "") == "FOUND")
@@ -479,6 +563,7 @@ class TelegramBatchNotifier:
 
         if checked_count == 0:
             self.send_message(chat_id, f"{caption}（本次暂无已出 Visit Pass 凭证）")
+            self._mark_batch_notified(tenant_id=tenant_id, batch_id=batch_id, total_count=total_count, checked_count=0)
             return True
 
         date_prefix = (sched_dt.astimezone(TZ8) if sched_dt else datetime.now(TZ8)).strftime("%Y%m%d")
@@ -515,6 +600,9 @@ class TelegramBatchNotifier:
 
         if not named_pdfs:
             self.send_message(chat_id, f"{caption}（凭证文件暂不可下载，请至 App 查看）")
+            self._mark_batch_notified(
+                tenant_id=tenant_id, batch_id=batch_id, total_count=total_count, checked_count=checked_count
+            )
             return True
 
         zip_parts = build_zip_parts(named_pdfs)
@@ -528,4 +616,25 @@ class TelegramBatchNotifier:
                 part_caption = f"{caption}（压缩包 {idx}/{len(zip_parts)}）"
             self.send_document(chat_id, zname, zbytes, part_caption)
 
+        self._mark_batch_notified(
+            tenant_id=tenant_id, batch_id=batch_id, total_count=total_count, checked_count=checked_count
+        )
         return True
+
+    def notify_source_batches_if_ready(self, auto_batch_id: str) -> int:
+        """After an [AUTO_DATA_INVALID] Visit Pass batch completes, notify any deferred source scheduled batches."""
+        items = self._sb_get(
+            "automation_items",
+            {"select": "customer_snapshot", "batch_id": f"eq.{auto_batch_id}"},
+        )
+        source_ids: list[str] = []
+        for row in items or []:
+            snap = row.get("customer_snapshot") or {}
+            src = str(snap.get("__source_vp_batch_id") or "").strip()
+            if src and src not in source_ids:
+                source_ids.append(src)
+        pushed_count = 0
+        for src_id in source_ids:
+            if self.notify_if_ready(src_id):
+                pushed_count += 1
+        return pushed_count

@@ -80,6 +80,100 @@ class TelegramNotifierTests(unittest.TestCase):
         self.assertFalse(cfg.is_tenant_allowed("1ce7aa73-3e87-49e0-b284-0d1faf8ad6c3"))
         self.assertEqual(cfg.resolve_chat_id("1ce7aa73-3e87-49e0-b284-0d1faf8ad6c3"), "")
 
+    def test_defers_while_data_invalid_recovery_pending_and_bundles_after(self) -> None:
+        from shared.telegram_notifier import TelegramBatchNotifier
+
+        cfg = TelegramConfig(
+            bot_token="tok",
+            default_chat_id="-5474341350",
+            scheduled_only=True,
+            allowed_tenant_ids=frozenset({"t-1"}),
+        )
+        notifier = TelegramBatchNotifier(
+            supabase_url="https://example.supabase.co",
+            service_role_key="svc",
+            telegram_config=cfg,
+        )
+
+        # Build a tiny valid PDF for storage downloads
+        img = Image.new("RGB", (60, 60), (20, 120, 220))
+        img_buf = io.BytesIO()
+        img.save(img_buf, format="PNG")
+        png_bytes = img_buf.getvalue()
+
+        pending_recovery = True
+        notified_ids: set[str] = set()
+        sent_docs: list[tuple[str, str, list[str]]] = []
+
+        def fake_sb_get(path: str, params: dict) -> list[dict]:
+            if path == "automation_batches":
+                return [{
+                    "id": "b-orig",
+                    "status": "FAILED",
+                    "scheduled_for": "2026-12-04T08:00:00+00:00",
+                    "note": "12/4 预约",
+                    "total_count": 2,
+                    "success_count": 1,
+                    "tenant_id": "t-1",
+                    "created_at": "2026-12-04T07:00:00+00:00",
+                }]
+            if path == "audit_logs":
+                eid = str(params.get("entity_id", "")).replace("eq.", "")
+                return [{"id": "log-1"}] if eid in notified_ids else []
+            if path == "automation_items":
+                if params.get("batch_id") == "eq.b-auto":
+                    return [{"customer_snapshot": {"__source_vp_batch_id": "b-orig"}}]
+                if params.get("batch_id") == "eq.b-orig":
+                    return [
+                        {"id": "i-1", "customer_id": "c-1", "case_id": None, "status": "SUCCEEDED", "error_code": None, "customer_snapshot": {"full_name": "Alice", "passport_number": "P1"}},
+                        {"id": "i-2", "customer_id": "c-2", "case_id": None, "status": "FAILED", "error_code": "DATA_INVALID", "customer_snapshot": {"full_name": "Bob", "passport_number": "P2"}},
+                    ]
+                if params.get("status") == "in.(QUEUED,CLAIMED,RUNNING)":
+                    return [{"id": "i-rec", "customer_id": "c-2", "status": "QUEUED"}] if pending_recovery else []
+                return []
+            if path == "customers":
+                return [
+                    {"id": "c-1", "full_name": "Alice", "passport_number": "P1", "business_status": "VISIT_PASS_CHECKED", "passport_image_path": "pp1.png"},
+                    {"id": "c-2", "full_name": "Bob", "passport_number": "P2", "business_status": "ACTION_REQUIRED" if pending_recovery else "VISIT_PASS_CHECKED", "passport_image_path": "pp2.png"},
+                ]
+            if path == "visit_pass_checks":
+                rows = [
+                    {"customer_id": "c-1", "batch_item_id": "i-1", "normalized_status": "FOUND", "screenshot_path": "vp1.png", "created_at": "2026-12-04T08:01:00+00:00"},
+                    {"customer_id": "c-2", "batch_item_id": "i-2", "normalized_status": "DATA_INVALID", "screenshot_path": "vp2_err.png", "created_at": "2026-12-04T08:02:00+00:00"},
+                ]
+                if not pending_recovery:
+                    rows.insert(0, {"customer_id": "c-2", "batch_item_id": "i-rec-vp", "normalized_status": "FOUND", "screenshot_path": "vp2_ok.png", "created_at": "2026-12-04T08:05:00+00:00"})
+                return rows
+            return []
+
+        def fake_mark(*, tenant_id: str, batch_id: str, total_count: int, checked_count: int) -> None:
+            notified_ids.add(batch_id)
+
+        def fake_send_doc(chat_id: str, filename: str, file_bytes: bytes, caption: str) -> dict:
+            with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+                sent_docs.append((filename, caption, zf.namelist()))
+            return {"ok": True}
+
+        notifier._sb_get = fake_sb_get  # type: ignore[method-assign]
+        notifier._mark_batch_notified = fake_mark  # type: ignore[method-assign]
+        notifier._download_storage = lambda path: png_bytes if path else None  # type: ignore[method-assign]
+        notifier.send_document = fake_send_doc  # type: ignore[method-assign]
+
+        # Step 1: Original batch finishes while c-2 is still recovering -> deferred
+        self.assertFalse(notifier.notify_if_ready("b-orig"))
+        self.assertEqual(len(sent_docs), 0)
+
+        # Step 2: Recovery finishes -> notify_source_batches_if_ready sends complete 2/2 ZIP
+        pending_recovery = False
+        self.assertEqual(notifier.notify_source_batches_if_ready("b-auto"), 1)
+        self.assertEqual(len(sent_docs), 1)
+        self.assertIn("2人 出了2本", sent_docs[0][1])
+        self.assertEqual(len(sent_docs[0][2]), 2)
+
+        # Step 3: Duplicate call is idempotent
+        self.assertEqual(notifier.notify_source_batches_if_ready("b-auto"), 0)
+        self.assertEqual(len(sent_docs), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
