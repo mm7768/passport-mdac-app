@@ -32,6 +32,7 @@ _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 from shared.imi_site_lock import ImiSiteLock
+from shared.telegram_notifier import TelegramBatchNotifier
 
 LOG = logging.getLogger("visit_pass_check_worker")
 WORKER_NAME = "visit_pass_check"
@@ -1769,6 +1770,30 @@ class VisitPassCheckWorker:
             batch_id=batch_id,
             result={"processed_count": processed, "concurrency": concurrency},
         )
+        if processed > 0 and batch.get("scheduled_for") and isinstance(getattr(self, "supabase", None), SupabaseAdminClient):
+            try:
+                notifier = TelegramBatchNotifier(
+                    supabase_url=self.config.supabase_url,
+                    service_role_key=self.config.service_role_key,
+                    bucket=self.config.screenshot_bucket,
+                )
+                pushed = notifier.notify_if_ready(batch_id)
+                if pushed:
+                    log_event(
+                        logging.INFO,
+                        step="telegram_notify",
+                        status="succeeded",
+                        batch_id=batch_id,
+                    )
+            except Exception as exc:
+                log_event(
+                    logging.WARNING,
+                    step="telegram_notify",
+                    status="failed",
+                    batch_id=batch_id,
+                    error_code="TELEGRAM_NOTIFY_FAILED",
+                    error_message=str(exc)[:300],
+                )
         return processed
 
     def run_once(self) -> int:
