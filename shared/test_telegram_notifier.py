@@ -231,6 +231,36 @@ class TelegramNotifierTests(unittest.TestCase):
         self.assertEqual(len(sent_msgs), 1)
         self.assertIn("1人 出了0本", sent_msgs[0])
 
+    def test_resolve_batch_name_picks_majority_mdac_batch_name(self) -> None:
+        from shared.telegram_notifier import TelegramBatchNotifier
+
+        notifier = TelegramBatchNotifier(
+            supabase_url="https://example.supabase.co",
+            service_role_key="svc",
+            telegram_config=TelegramConfig(bot_token="tok", default_chat_id="-1"),
+        )
+
+        def fake_sb_get(path: str, params: dict) -> list[dict]:
+            if path == "automation_items" and params.get("automation_batches.task_type") == "eq.MDAC_REGISTRATION":
+                return [
+                    {"customer_id": "c-1", "batch_id": "mb-auto", "automation_batches": {"id": "mb-auto", "note": "[AUTO_DATA_INVALID] Visit Pass 资料失效自动重排 MDAC 注册", "task_type": "MDAC_REGISTRATION", "created_at": "2026-12-04T16:00:00+00:00"}},
+                    {"customer_id": "c-1", "batch_id": "mb-wu", "automation_batches": {"id": "mb-wu", "note": "wu 12/5", "task_type": "MDAC_REGISTRATION", "created_at": "2026-12-04T05:00:00+00:00"}},
+                    {"customer_id": "c-2", "batch_id": "mb-wu", "automation_batches": {"id": "mb-wu", "note": "wu 12/5", "task_type": "MDAC_REGISTRATION", "created_at": "2026-12-04T05:00:00+00:00"}},
+                    {"customer_id": "c-2", "batch_id": "mb-old", "automation_batches": {"id": "mb-old", "note": "old-batch", "task_type": "MDAC_REGISTRATION", "created_at": "2026-12-01T05:00:00+00:00"}},
+                ]
+            return []
+
+        notifier._sb_get = fake_sb_get  # type: ignore[method-assign]
+        name = notifier._resolve_batch_name(
+            batch_row={
+                "note": "wongaddmath 预约 Check Visit Pass（2026-12-05 07:00 自动执行）",
+                "created_at": "2026-12-04T14:00:00+00:00",
+            },
+            items=[{"customer_id": "c-1"}, {"customer_id": "c-2"}],
+            scheduled_dt=None,
+        )
+        self.assertEqual(name, "wu 12/5")
+
 
 if __name__ == "__main__":
     unittest.main()

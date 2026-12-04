@@ -31,6 +31,7 @@ _GENERIC_NOTE_MARKERS = (
     "资料失效自动重排",
     "已保存 check visit pass",
     "已预约 check visit pass",
+    "预约 check visit pass",
     "创建 check visit pass",
     "触发 check visit pass",
 )
@@ -330,7 +331,12 @@ class TelegramBatchNotifier:
         items: list[dict[str, Any]],
         scheduled_dt: datetime | None,
     ) -> str:
-        # 1. Operational batch name if triggered from Batch Workbench
+        # 0. Explicit custom note on the Visit Pass batch itself (excluding boilerplate)
+        own_note = (batch_row.get("note") or "").strip()
+        if own_note and not _is_generic_note(own_note):
+            return own_note
+
+        # 1. Operational batch display_name if triggered from Batch Workbench
         case_ids = [str(i["case_id"]) for i in items if i.get("case_id")]
         if case_ids:
             try:
@@ -345,45 +351,66 @@ class TelegramBatchNotifier:
                 if obi and obi[0].get("batch_id"):
                     op_b = self._sb_get(
                         "operational_batches",
-                        {"select": "batch_name,batch_no", "id": f"eq.{obi[0]['batch_id']}", "limit": "1"},
+                        {"select": "display_name,batch_no", "id": f"eq.{obi[0]['batch_id']}", "limit": "1"},
                     )
                     if op_b:
-                        name = (op_b[0].get("batch_name") or op_b[0].get("batch_no") or "").strip()
+                        name = (op_b[0].get("display_name") or op_b[0].get("batch_no") or "").strip()
                         if name:
                             return name
             except Exception:
                 pass
 
-        # 2. Custom MDAC batch note on these customers (excluding boilerplate notes)
-        customer_ids = [str(i["customer_id"]) for i in items if i.get("customer_id")]
+        # 2. Custom MDAC_REGISTRATION batch note on these customers (excluding boilerplate notes)
+        customer_ids = list(dict.fromkeys(str(i["customer_id"]) for i in items if i.get("customer_id")))
         if customer_ids:
             try:
                 mdac_items = self._sb_get(
                     "automation_items",
                     {
-                        "select": "batch_id",
+                        "select": "customer_id,batch_id,automation_batches!inner(id,note,task_type,created_at)",
                         "customer_id": f"in.({','.join(customer_ids[:30])})",
+                        "automation_batches.task_type": "eq.MDAC_REGISTRATION",
                         "order": "created_at.desc",
-                        "limit": "30",
+                        "limit": "200",
                     },
                 )
-                bid_list = list(dict.fromkeys(str(m["batch_id"]) for m in mdac_items if m.get("batch_id")))
-                if bid_list:
-                    mdac_batches = self._sb_get(
-                        "automation_batches",
+                vp_created_at = str(batch_row.get("created_at") or "")
+                # Aggregate by MDAC batch_id: prefer highest customer overlap, then newest MDAC batch
+                by_bid: dict[str, dict[str, Any]] = {}
+                for row in mdac_items or []:
+                    mb = row.get("automation_batches")
+                    if isinstance(mb, list):
+                        mb = mb[0] if mb else None
+                    if not isinstance(mb, dict):
+                        continue
+                    note = (mb.get("note") or "").strip()
+                    if not note or _is_generic_note(note):
+                        continue
+                    bid = str(mb.get("id") or row.get("batch_id") or "")
+                    cid = str(row.get("customer_id") or "")
+                    if not bid or not cid:
+                        continue
+                    entry = by_bid.setdefault(
+                        bid,
                         {
-                            "select": "id,note,task_type",
-                            "id": f"in.({','.join(bid_list[:15])})",
-                            "task_type": "eq.MDAC_REGISTRATION",
-                            "order": "created_at.desc",
+                            "note": note,
+                            "created_at": str(mb.get("created_at") or ""),
+                            "cids": set(),
                         },
                     )
-                    for mb in mdac_batches:
-                        note = (mb.get("note") or "").strip()
-                        if note and not _is_generic_note(note):
-                            return note
-            except Exception:
-                pass
+                    entry["cids"].add(cid)
+
+                if by_bid:
+                    # Prefer MDAC batches created before or at the Visit Pass batch creation time if any exist
+                    prior_candidates = [
+                        v for v in by_bid.values()
+                        if not vp_created_at or not v["created_at"] or v["created_at"] <= vp_created_at
+                    ]
+                    pool = prior_candidates or list(by_bid.values())
+                    best = max(pool, key=lambda v: (len(v["cids"]), v["created_at"]))
+                    return str(best["note"])
+            except Exception as exc:
+                LOG.warning("解析 MDAC 批次名称失败: %s", exc)
 
         # 3. Date fallback (matches user style e.g. "12/4 预约")
         ref_dt = scheduled_dt or datetime.now(TZ8)
