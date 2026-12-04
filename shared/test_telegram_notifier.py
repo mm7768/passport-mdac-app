@@ -56,6 +56,20 @@ class TelegramNotifierTests(unittest.TestCase):
         self.assertEqual(cfg.resolve_chat_id("tenant-a"), "-100222")
         self.assertEqual(cfg.resolve_chat_id("tenant-b"), "-100111")
 
+    def test_allowed_tenant_ids_blocks_other_accounts(self) -> None:
+        cfg = TelegramConfig(
+            bot_token="tok",
+            default_chat_id="-5474341350",
+            allowed_tenant_ids=frozenset({"d7be05da-5f1a-4549-a53d-17197229919e"}),
+        )
+        self.assertTrue(cfg.is_tenant_allowed("d7be05da-5f1a-4549-a53d-17197229919e"))
+        self.assertEqual(
+            cfg.resolve_chat_id("d7be05da-5f1a-4549-a53d-17197229919e"),
+            "-5474341350",
+        )
+        self.assertFalse(cfg.is_tenant_allowed("1ce7aa73-3e87-49e0-b284-0d1faf8ad6c3"))
+        self.assertEqual(cfg.resolve_chat_id("1ce7aa73-3e87-49e0-b284-0d1faf8ad6c3"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

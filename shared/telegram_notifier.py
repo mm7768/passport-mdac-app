@@ -167,6 +167,7 @@ class TelegramConfig:
     default_chat_id: str
     scheduled_only: bool = True
     tenant_chat_map: dict[str, str] | None = None
+    allowed_tenant_ids: frozenset[str] | None = None
 
     @classmethod
     def from_env(cls) -> "TelegramConfig":
@@ -182,14 +183,28 @@ class TelegramConfig:
                     tenant_map = {str(k): str(v).strip() for k, v in parsed.items() if str(v).strip()}
             except Exception:
                 pass
+        raw_allowed = os.getenv("TELEGRAM_ALLOWED_TENANT_IDS", "").strip()
+        allowed_ids = (
+            frozenset(x.strip() for x in raw_allowed.split(",") if x.strip())
+            if raw_allowed
+            else None
+        )
         return cls(
             bot_token=token,
             default_chat_id=chat_id,
             scheduled_only=scheduled_only,
             tenant_chat_map=tenant_map,
+            allowed_tenant_ids=allowed_ids,
         )
 
+    def is_tenant_allowed(self, tenant_id: str | None) -> bool:
+        if self.allowed_tenant_ids is not None:
+            return bool(tenant_id and tenant_id in self.allowed_tenant_ids)
+        return True
+
     def resolve_chat_id(self, tenant_id: str | None = None) -> str:
+        if not self.is_tenant_allowed(tenant_id):
+            return ""
         if tenant_id and self.tenant_chat_map and tenant_id in self.tenant_chat_map:
             return self.tenant_chat_map[tenant_id]
         return self.default_chat_id
@@ -357,6 +372,9 @@ class TelegramBatchNotifier:
             return False
 
         tenant_id = str(batch_row.get("tenant_id") or "")
+        if not self.config.is_tenant_allowed(tenant_id):
+            LOG.info("账号 %s 未授权使用 Telegram Bot，跳过推送 (batch=%s)", tenant_id, batch_id)
+            return False
         chat_id = self.config.resolve_chat_id(tenant_id)
         if not chat_id:
             LOG.warning("未配置 TELEGRAM_CHAT_ID，跳过 Telegram 推送 (batch=%s)", batch_id)
