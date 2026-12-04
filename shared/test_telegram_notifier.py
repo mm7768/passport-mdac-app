@@ -174,6 +174,63 @@ class TelegramNotifierTests(unittest.TestCase):
         self.assertEqual(notifier.notify_source_batches_if_ready("b-auto"), 0)
         self.assertEqual(len(sent_docs), 1)
 
+    def test_no_record_is_not_counted_as_checked(self) -> None:
+        from shared.telegram_notifier import TelegramBatchNotifier
+
+        cfg = TelegramConfig(
+            bot_token="tok",
+            default_chat_id="-5474341350",
+            scheduled_only=True,
+            allowed_tenant_ids=frozenset({"t-1"}),
+        )
+        notifier = TelegramBatchNotifier(
+            supabase_url="https://example.supabase.co",
+            service_role_key="svc",
+            telegram_config=cfg,
+        )
+        sent_msgs: list[str] = []
+        sent_docs: list[str] = []
+
+        def fake_sb_get(path: str, params: dict) -> list[dict]:
+            if path == "automation_batches":
+                return [{
+                    "id": "b-nr",
+                    "status": "FAILED",
+                    "scheduled_for": "2026-12-04T15:00:00+00:00",
+                    "note": "12/4 预约",
+                    "total_count": 1,
+                    "success_count": 0,
+                    "tenant_id": "t-1",
+                    "created_at": "2026-12-04T14:00:00+00:00",
+                }]
+            if path == "audit_logs":
+                return []
+            if path == "automation_items":
+                return [{
+                    "id": "i-nr",
+                    "customer_id": "c-nr",
+                    "case_id": None,
+                    "status": "FAILED",
+                    "error_code": "NO_MATCHING_RECORD",
+                    "customer_snapshot": {"full_name": "Charlie", "passport_number": "P3"},
+                }]
+            if path == "customers":
+                # Even if customer business_status was stale VISIT_PASS_CHECKED, NO_RECORD must NOT be counted
+                return [{"id": "c-nr", "full_name": "Charlie", "passport_number": "P3", "business_status": "VISIT_PASS_CHECKED", "passport_image_path": "pp3.png"}]
+            if path == "visit_pass_checks":
+                return [{"customer_id": "c-nr", "batch_item_id": "i-nr", "normalized_status": "NO_RECORD", "screenshot_path": "vp3.png", "created_at": "2026-12-04T15:01:00+00:00"}]
+            return []
+
+        notifier._sb_get = fake_sb_get  # type: ignore[method-assign]
+        notifier._mark_batch_notified = lambda **kwargs: None  # type: ignore[method-assign]
+        notifier.send_message = lambda chat_id, text: (sent_msgs.append(text) or {"ok": True})  # type: ignore[method-assign]
+        notifier.send_document = lambda chat_id, fn, fb, cap: (sent_docs.append(cap) or {"ok": True})  # type: ignore[method-assign]
+
+        self.assertTrue(notifier.notify_if_ready("b-nr"))
+        self.assertEqual(len(sent_docs), 0)
+        self.assertEqual(len(sent_msgs), 1)
+        self.assertIn("1人 出了0本", sent_msgs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

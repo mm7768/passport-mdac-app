@@ -552,8 +552,8 @@ class TelegramBatchNotifier:
             else:
                 vp = vp_item or vp_latest
             is_checked = (
-                str(cust.get("business_status") or "") == "VISIT_PASS_CHECKED"
-                or (vp is not None and str(vp.get("normalized_status") or "") == "FOUND")
+                vp is not None
+                and str(vp.get("normalized_status") or "").upper() == "FOUND"
             )
             if is_checked:
                 checked_items.append((item, cust, vp))
