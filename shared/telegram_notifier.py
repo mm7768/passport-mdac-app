@@ -198,9 +198,10 @@ class TelegramConfig:
         )
 
     def is_tenant_allowed(self, tenant_id: str | None) -> bool:
-        if self.allowed_tenant_ids is not None:
-            return bool(tenant_id and tenant_id in self.allowed_tenant_ids)
-        return True
+        # Fail-closed: require explicit tenant allowlist so missing config never opens access.
+        if not self.allowed_tenant_ids:
+            return False
+        return bool(tenant_id and tenant_id.strip() in self.allowed_tenant_ids)
 
     def resolve_chat_id(self, tenant_id: str | None = None) -> str:
         if not self.is_tenant_allowed(tenant_id):
