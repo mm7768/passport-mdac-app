@@ -261,6 +261,41 @@ class TelegramNotifierTests(unittest.TestCase):
         )
         self.assertEqual(name, "wu 12/5")
 
+    def test_send_message_retries_on_supergroup_migration(self) -> None:
+        from shared.telegram_notifier import TelegramBatchNotifier
+
+        class FakeResp:
+            def __init__(self, status_code: int, payload: dict) -> None:
+                self.status_code = status_code
+                self._payload = payload
+
+            def json(self) -> dict:
+                return self._payload
+
+            def raise_for_status(self) -> None:
+                if self.status_code >= 400:
+                    raise RuntimeError(f"HTTP {self.status_code}")
+
+        seen_chats: list[str] = []
+
+        class FakeSession:
+            def post(self, url: str, json: dict | None = None, **kwargs) -> FakeResp:
+                cid = str((json or {}).get("chat_id") or "")
+                seen_chats.append(cid)
+                if cid == "-5474341350":
+                    return FakeResp(400, {"ok": False, "parameters": {"migrate_to_chat_id": -1006018540114}})
+                return FakeResp(200, {"ok": True, "result": {"message_id": 1}})
+
+        notifier = TelegramBatchNotifier(
+            supabase_url="https://example.supabase.co",
+            service_role_key="svc",
+            telegram_config=TelegramConfig(bot_token="tok", default_chat_id="-5474341350"),
+            session=FakeSession(),  # type: ignore[arg-type]
+        )
+        res = notifier.send_message("-5474341350", "hello")
+        self.assertTrue(res["ok"])
+        self.assertEqual(seen_chats, ["-5474341350", "-1006018540114"])
+
 
 if __name__ == "__main__":
     unittest.main()

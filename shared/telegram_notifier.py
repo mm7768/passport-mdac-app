@@ -417,30 +417,60 @@ class TelegramBatchNotifier:
         local_dt = ref_dt.astimezone(TZ8)
         return f"{local_dt.month}/{local_dt.day} 预约"
 
+    @staticmethod
+    def _extract_migrated_chat_id(resp: requests.Response) -> str | None:
+        if resp.status_code != 400:
+            return None
+        try:
+            body = resp.json()
+        except Exception:
+            return None
+        params = body.get("parameters") if isinstance(body, dict) else None
+        migrated = params.get("migrate_to_chat_id") if isinstance(params, dict) else None
+        return str(migrated) if migrated is not None else None
+
     def send_message(self, chat_id: str, text: str) -> dict[str, Any]:
-        r = self.session.post(
-            f"https://api.telegram.org/bot{self.config.bot_token}/sendMessage",
-            json={"chat_id": chat_id, "text": text},
-            timeout=25,
-        )
-        r.raise_for_status()
-        body = r.json()
-        if not body.get("ok"):
-            raise RuntimeError(f"Telegram sendMessage error: {body}")
-        return body
+        target_chat_id = str(chat_id)
+        for attempt in range(2):
+            r = self.session.post(
+                f"https://api.telegram.org/bot{self.config.bot_token}/sendMessage",
+                json={"chat_id": target_chat_id, "text": text},
+                timeout=25,
+            )
+            if attempt == 0:
+                migrated = self._extract_migrated_chat_id(r)
+                if migrated and migrated != target_chat_id:
+                    LOG.warning("Telegram 群已升级为超级群 %s -> %s，自动切换重试", target_chat_id, migrated)
+                    target_chat_id = migrated
+                    continue
+            r.raise_for_status()
+            body = r.json()
+            if not body.get("ok"):
+                raise RuntimeError(f"Telegram sendMessage error: {body}")
+            return body
+        raise RuntimeError("Telegram sendMessage retry exhausted")
 
     def send_document(self, chat_id: str, filename: str, file_bytes: bytes, caption: str) -> dict[str, Any]:
-        r = self.session.post(
-            f"https://api.telegram.org/bot{self.config.bot_token}/sendDocument",
-            data={"chat_id": chat_id, "caption": caption},
-            files={"document": (filename, file_bytes, "application/zip")},
-            timeout=120,
-        )
-        r.raise_for_status()
-        body = r.json()
-        if not body.get("ok"):
-            raise RuntimeError(f"Telegram sendDocument error: {body}")
-        return body
+        target_chat_id = str(chat_id)
+        for attempt in range(2):
+            r = self.session.post(
+                f"https://api.telegram.org/bot{self.config.bot_token}/sendDocument",
+                data={"chat_id": target_chat_id, "caption": caption},
+                files={"document": (filename, file_bytes, "application/zip")},
+                timeout=120,
+            )
+            if attempt == 0:
+                migrated = self._extract_migrated_chat_id(r)
+                if migrated and migrated != target_chat_id:
+                    LOG.warning("Telegram 群已升级为超级群 %s -> %s，自动切换重试", target_chat_id, migrated)
+                    target_chat_id = migrated
+                    continue
+            r.raise_for_status()
+            body = r.json()
+            if not body.get("ok"):
+                raise RuntimeError(f"Telegram sendDocument error: {body}")
+            return body
+        raise RuntimeError("Telegram sendDocument retry exhausted")
 
     def notify_if_ready(self, batch_id: str) -> bool:
         if not self.config.bot_token:
